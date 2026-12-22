@@ -1,6 +1,7 @@
 <div align="center">
   <h1>Catstrolith Launcher</h1>
   <p>A Minecraft launcher built in Rust.</p>
+  <p>Built to be private, secure and actually have a cool UI</p>
   <p>
     <a href="https://catstrolith.kattosaur.us">Website</a>
     &nbsp;·&nbsp;
