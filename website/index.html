@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="Catstrolith Launcher is a new and modern Minecraft launcher, built for speed, simplicity and ease of use. Built on Rust, it is fast, lightweight and secure.">
+  <link rel="icon" href="icon.png">
+  <title>Catstrolith | A Minecraft Launcher</title>
+  <style>
+    :root { color-scheme: dark; --bg:#000000; --panel:#0a090d; --raised:#17151c; --line:#24212b; --text:#e6e3ee; --muted:#8e899e; --hypermuted:#474550; --accent:#9c68b3; --accent-ink:#000000; }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; scrollbar-width:thin; scrollbar-color:#24212b #000000; }
+    @supports not (scrollbar-color: auto) {
+      ::-webkit-scrollbar { width:8px; }
+      ::-webkit-scrollbar-track { background:#000000; }
+      ::-webkit-scrollbar-thumb { background:#24212b; border-radius:8px; }
+    }
+    body { margin:0; min-height:100dvh; display:flex; flex-direction:column; background:var(--bg); color:var(--text); font:16px/1.6 "Segoe UI",system-ui,-apple-system,Roboto,sans-serif; }
+    a { color:inherit; text-decoration:none; }
+    a:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+    .wrap { width:min(1040px,100%); margin:0 auto; padding-inline:24px; }
+    .footerwrap { width:min(1040px,100%); margin:0 auto; padding-inline:5px; padding-bottom:25px; color:var(--hypermuted); font-size:.88rem; text-align:center; font-weight:300; }
+    body { timeline-scope:--moon; }
+    .topbar { position:sticky; top:0; z-index:10; background:#00000000; padding-top:env(safe-area-inset-top,0px); }
+    .topbar .wrap { display:flex; align-items:center; justify-content:center; padding-block:14px; }
+    #features { scroll-margin-top:120px; }
+    @keyframes fade-in { from { opacity:0; } }
+    body { animation:fade-in 1.2s ease both; }
+    @keyframes show-nav { from { opacity:0; pointer-events:none; } to { opacity:1; } }
+    @supports (animation-timeline: view()) and (timeline-scope: --moon) {
+      .banner { view-timeline-name:--moon; }
+      .topbar { animation:show-nav ease-in-out both; animation-timeline:--moon; animation-range:exit 35% exit 110%; }
+      .topbar:focus-within { animation:none; }
+    }
+    @media (prefers-reduced-motion: reduce) { body { animation:none; } }
+    .brand { display:inline-flex; align-items:center; gap:10px; font-weight:200; }
+    .brand img { width:32px; height:32px; border-radius:6px; }
+    .hero { text-align:center; padding-bottom:clamp(320px,60vh,520px); }
+    .banner { display:block; position:relative; left:20px; width:100%; aspect-ratio:16/9; max-height:560px; object-fit:cover; object-position:center 45%;
+      -webkit-mask-image:radial-gradient(ellipse closest-side,#000 55%,transparent 100%); mask-image:radial-gradient(ellipse closest-side,#000 55%,transparent 100%); }
+    .beta { position:relative; margin:-4% 0 4px; color:var(--hypermuted); font-size:.88rem; font-weight:600; letter-spacing:.3em; text-indent:.3em; }
+    h1 { position:relative; max-width:18ch; margin:0 auto 28px; font-size:clamp(2.2rem,5vw,3.8rem); font-weight:650; line-height:1.08; letter-spacing:-.035em; }
+    @media (max-width:600px) { .banner { aspect-ratio:1; } }
+    .button { display:inline-flex; align-items:center; min-height:46px; padding:0 18px; border-radius:6px; background:#ffffff00; color:#989898; font-weight:600; }
+    .button:hover { filter:brightness(1.1); }
+    main { flex:1; padding-bottom:300px; }
+    .features { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:28px; }
+    .features article { padding-top:16px; border-top:1px solid var(--line); }
+    .features h2 { margin:0 0 6px; font-size:1.02rem; }
+    .features p { margin:0; color:var(--muted); font-size:.93rem; }
+    footer { border-top:1px solid var(--line); background:#000000; padding-block:24px max(24px,env(safe-area-inset-bottom)); color:var(--muted); font-size:.88rem; }
+    footer p { margin:0 0 4px; }
+    @media (prefers-reduced-motion: reduce) { html { scroll-behavior:auto; } }
+    @keyframes settle {
+      0% { opacity:0; transform:translateY(-48px) rotate(-4deg); }
+      55% { opacity:.8; transform:translateY(-12px) rotate(2deg); }
+      80% { transform:translateY(2px) rotate(-.7deg); }
+      100% { opacity:1; transform:none; }
+    }
+    @supports (animation-timeline: view()) {
+      @media (prefers-reduced-motion: no-preference) {
+        .features article { animation:settle linear both; animation-timeline:view(); animation-range:entry 0% entry 300%; }
+        .features article:nth-child(2) { animation-range:entry 15% entry 320%; }
+        .features article:nth-child(3) { animation-range:entry 30% entry 340%; }
+        .features article:nth-child(4) { animation-range:entry 45% entry 360%; }
+          .footerwrap { animation:settle linear both; animation-timeline:view(); animation-range:entry 0% entry 100%; }
+      }
+    }
+    body { overflow-x:clip; }
+  </style>
+</head>
+<body>
+    <nav class="topbar" aria-label="Main navigation">
+      <div class="wrap">
+      <a class="brand" href="/"><img src="icon.png" alt="" width="32" height="32">Catstrolith</a>
+      </div>
+    </nav>
+
+  <header class="wrap">
+    <div class="hero">
+      <img src="assets/banner.png" alt="A glowing Moonstone in a dark cave" class="banner" width="1920" height="1080">
+      <p class="beta">BETA</p>
+      <h1>A Minecraft launcher built in Rust</h1>
+      <a class="button" href="https://cdn.kattosaur.us/catstrolith/Catstrolith-Installer.exe">Download</a>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="features" id="features">
+      <article><h2>Fast and lightweight</h2><p>Written in Rust to open quickly and stay out of your way.</p></article>
+      <article><h2>Simple</h2><p>A clean interface that's easy to find your way around.</p></article>
+      <article><h2>Secure</h2><p>Sign in through Microsoft's own login page.</p></article>
+      <article><h2>Customizable</h2><p>Personalize your experience with a variety of themes and settings.</p></article>
+    </section>
+  </main>
+
+  <div class="footerwrap">
+    <p>©2026 Kattosaurus · Made with love in 🇲🇽</p>
+    <p>Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.</p>
+  </div>
+  <script>
+    // Eases mouse-wheel scrolling; touch, keyboard and the scrollbar stay native
+    (() => {
+      if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      let target = 0, current = 0, frame = 0, last = 0;
+      const stop = () => { cancelAnimationFrame(frame); frame = 0; };
+      const step = (now) => {
+        const dt = Math.min(now - last, 50);
+        last = now;
+        current += (target - current) * (1 - Math.exp(-dt / 140));
+        const done = Math.abs(target - current) < 0.5;
+        scrollTo({ top: done ? target : current, behavior: 'instant' });
+        frame = done ? 0 : requestAnimationFrame(step);
+      };
+      addEventListener('wheel', (e) => {
+        if (e.ctrlKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+        e.preventDefault();
+        if (!frame) target = current = scrollY;
+        const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? innerHeight : 1;
+        const max = document.documentElement.scrollHeight - innerHeight;
+        target = Math.max(0, Math.min(max, target + e.deltaY * unit));
+        if (!frame) { last = performance.now(); frame = requestAnimationFrame(step); }
+      }, { passive: false });
+      addEventListener('keydown', stop);
+      addEventListener('pointerdown', stop);
+    })();
+  </script>
+  <script>
+    // Slow glow: 100% -> 130% -> 90% -> random between 60% and 140%
+    (() => {
+      if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      const banner = document.querySelector('.banner');
+      const DURATION = 2500; // ms per change
+      const intro = [130, 90];
+      banner.style.filter = 'brightness(100%)';
+      banner.style.transition = `filter ${DURATION}ms ease-in-out`;
+      const next = () => {
+        const level = intro.length ? intro.shift() : 60 + Math.random() * 80;
+        banner.style.filter = `brightness(${level}%)`;
+        setTimeout(next, DURATION);
+      };
+      setTimeout(next, 500);
+    })();
+  </script>
+  <script>
+    // The page drifts slightly towards the mouse
+    (() => {
+      if (matchMedia('(prefers-reduced-motion: reduce), (pointer: coarse)').matches) return;
+      const STRENGTH = 14; // px at the screen edges
+      const parts = document.querySelectorAll('body > header, body > main, .footerwrap');
+      let x = 0, y = 0;          // latest mouse position
+      let tx = 0, ty = 0;        // sampled target
+      let mx = 0, my = 0;        // middle step, rounds off direction changes
+      let cx = 0, cy = 0;        // what's on screen
+      let last = performance.now();
+      addEventListener('mousemove', (e) => {
+        x = (e.clientX / innerWidth - 0.5) * 2 * STRENGTH;
+        y = (e.clientY / innerHeight - 0.5) * 2 * STRENGTH;
+      });
+      document.documentElement.addEventListener('mouseleave', () => { x = y = 0; });
+      setInterval(() => { tx = x; ty = y; }, 750); // read the mouse position every 0.75s
+      const drift = (now) => {
+        const k = 1 - Math.exp(-Math.min(now - last, 50) / 600); // higher = floatier
+        last = now;
+        mx += (tx - mx) * k; my += (ty - my) * k;
+        cx += (mx - cx) * k; cy += (my - cy) * k;
+        parts.forEach((el) => { el.style.translate = `${cx.toFixed(2)}px ${cy.toFixed(2)}px`; });
+        requestAnimationFrame(drift);
+      };
+      requestAnimationFrame(drift);
+    })();
+  </script>
+</body>
+</html>

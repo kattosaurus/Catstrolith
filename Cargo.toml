@@ -1,0 +1,52 @@
+[package]
+name = "catstrolith"
+version = "0.1.0"
+edition = "2024"
+description = "A lightweight and simple minecraft launcher"
+license = "All Rights Reserved"
+
+publish = false
+
+[[bin]]
+name = "catstrolith"
+path = "src/main.rs"
+
+[[bin]]
+name = "installer"
+path = "src/setup/setup.rs"
+
+[dependencies]
+winit = "0.30"
+# "tokio" is the new one: it makes iced run its tasks on a Tokio runtime, which reqwest
+# needs. Without it you get "there is no reactor running".
+iced = { version = "0.14", features = ["tokio", "image-without-codecs", "svg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif", "ico", "tiff"] }
+rfd = "0.18"
+futures-timer = "3"
+reqwest = { version = "0.12", features = ["json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = "0.4"
+mc-launcher-core = "0.1.2"
+tokio = { version = "1", features = ["rt-multi-thread"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
+tray-icon = "0.28"
+
+[dev-dependencies]
+tempfile = "3.10"
+
+[build-dependencies]
+winresource = "0.1"
+image = { version = "0.25", default-features = false, features = ["png", "ico"] }
+chrono = "0.4"
+
+[features]
+default = []
+extra-logging = []
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
