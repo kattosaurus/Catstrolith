@@ -17,7 +17,7 @@ It's a launcher for Minecraft: Java Edition, written in rust without tauri or We
 
 # How do I build it from scratch?
 ## 1. Pull the repository to your machine
-   > Download it, either as a zip or with ``git pull https://github.com/kattosaurus/catstrolith``.
+   > Download it, either as a zip or with ``git clone https://github.com/kattosaurus/catstrolith``.
 ## 2. [OPTIONAL] Get a Curseforge API key
    > Get a Curseforge API key from ``https://console.curseforge.com/`` and place it in ``.env``, after ``CURSEFORGE_API_KEY=``
 ## 3. Build with rust
