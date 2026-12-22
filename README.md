@@ -42,9 +42,11 @@ I am planning on letting people translate though!
 # License and Credits
 This project uses the [PolyForm NonCommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0), giving the reader permission to edit the code for personal use or between friends. But you are not allowed to sell, redistribute commercially or include in commercial products.
 
-Most of the artwork in this launcher was made by me! From the sidebar icons, to the really cool Moonstone piece!
+Artwork, icons, and branding stays All rights reserved.
+
 What was not made by me:
 - Window control icons (Pulled from chromium)
 - Settings Icon (Pulled from CC google images)
+- Fonts (Licenses present)
 
 Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.
