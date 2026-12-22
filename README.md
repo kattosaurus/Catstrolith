@@ -27,6 +27,7 @@ It's a launcher for Minecraft: Java Edition, written in rust without tauri or We
 
 # How do I contribute?
 Contributing is not open right now, as I have thought of a path to follow already.
+I am planning on letting people translate though!
 
 # License and Credits
 This project uses the [PolyForm NonCommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0), giving the reader permission to edit the code for personal use or between friends. But you are not allowed to sell, redistribute commercially or include in commercial products.
