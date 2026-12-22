@@ -21,9 +21,19 @@ It's a launcher for Minecraft: Java Edition, written in rust without tauri or We
 ## 2. [OPTIONAL] Get a Curseforge API key
    > Get a Curseforge API key from ``https://console.curseforge.com/`` and place it in ``.env``, after ``CURSEFORGE_API_KEY=``
 ## 3. Build with rust
-   > Go to ``https://rust-lang.org/tools/install/`` and download, then run ``cargo build --release --offline --bin catstrolith``
+   > Go to ``https://rust-lang.org/tools/install/`` and download, then run ``cargo build --release --bin catstrolith``
 ## 4. Enjoy!
    > You've successfully built Catstrolith Launcher! Go ahead and play :D!
 
 # How do I contribute?
-Contributing is not open right now, as I have thinked of a path to follow already.
+Contributing is not open right now, as I have thought of a path to follow already.
+
+# License and Credits
+This project uses the [PolyForm NonCommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0), giving the reader permission to edit the code for personal use or between friends. But you are not allowed to sell, redistribute commercially or include in commercial products.
+
+Most of the artwork in this launcher was made by me! From the sidebar icons, to the really cool Moonstone piece!
+What was not made by me:
+- Window control icons (Pulled from chromium)
+- Settings Icon (Pulled from CC google images)
+
+Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.
