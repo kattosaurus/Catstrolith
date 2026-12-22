@@ -1,8 +1,17 @@
 <div align="center">
   <h1>Catstrolith Launcher</h1>
   <p>A Minecraft launcher built in Rust.</p>
-  <img src="https://github.com/kattosaurus/catstrolith/blob/main/website/assets/banner.png?raw=true">
+  <p>
+    <a href="https://catstrolith.kattosaur.us">Website</a>
+    &nbsp;·&nbsp;
+    <a href="https://catstrolith.kattosaur.us/legal">Terms of Use &amp; Privacy Policy</a>
+  </p>
+  <img
+    src="https://raw.githubusercontent.com/kattosaurus/catstrolith/main/website/assets/banner.png"
+    alt="Catstrolith Launcher banner"
+  />
 </div>
+
 
 # What is this project?
 It's a launcher for Minecraft: Java Edition, written in rust without tauri or WebView engines. Meant to run fast, look decent, make mod installations easy and have a lot of customization. Inspired by projects like ATLauncher, The Modrinth App, Dawn Client, etc...
