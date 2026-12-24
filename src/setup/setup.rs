@@ -109,7 +109,7 @@ struct App {
 
 impl App {
     fn boot() -> (Self, Task<Message>) {
-        Keep existing settings when reinstalling.
+
         let settings: Settings = settings_path()
             .ok()
             .and_then(|p| std::fs::read(p).ok())
@@ -127,7 +127,7 @@ impl App {
             open_app: true,
             join_discord: false,
         };
-        Relaunched as administrator: go straight to installing.
+
         let task = if std::env::args().any(|a| a == ELEVATED_FLAG) {
             app.scope = SCOPES[1];
             app.start_install()
@@ -159,7 +159,7 @@ impl App {
             Message::Next => match self.page {
                 Page::Welcome => self.page = Page::Customize,
                 Page::Customize => {
-                    Saved before elevating, so it goes to this user's AppData.
+
                     if let Err(error) = save_settings(&self.settings) {
                         self.logs = vec![format!("Could not save settings: {error}")];
                         self.page = Page::Installing;
@@ -179,7 +179,7 @@ impl App {
                 }
                 Page::Installing => {}
                 Page::Done => {
-                    explorer.exe opens things without administrator rights.
+
                     if self.open_app {
                         if let Some(exe) = &self.installed {
                             let _ = std::process::Command::new("explorer.exe").arg(exe).spawn();
@@ -399,7 +399,7 @@ fn powershell(script: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000); no console window
+        command.creation_flags(0x0800_0000);
     }
     let status = command.status().map_err(|e| e.to_string())?;
     status.success().then_some(()).ok_or_else(|| "PowerShell command failed".into())

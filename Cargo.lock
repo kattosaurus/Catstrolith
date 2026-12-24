@@ -560,6 +560,7 @@ dependencies = [
  "mc-launcher-core",
  "reqwest 0.12.28",
  "rfd",
+ "ring",
  "serde",
  "serde_json",
  "tempfile",
@@ -568,6 +569,8 @@ dependencies = [
  "windows-sys 0.61.2",
  "winit",
  "winresource",
+ "zeroize",
+ "zip",
 ]
 
 [[package]]
@@ -4040,7 +4043,9 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "encoding_rs",
+ "futures-channel",
  "futures-core",
+ "futures-util",
  "h2",
  "http",
  "http-body",

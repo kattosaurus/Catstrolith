@@ -12,9 +12,9 @@ pub const DEFAULT_PITCH: f32 = 0.14;
 pub struct SavedSkin {
     pub id: String,
     pub name: String,
-    /// Filename relative to `skins_dir()`.
+
     pub file: String,
-    /// `"classic"` or `"slim"`.
+
     #[serde(default = "default_variant")]
     pub variant: String,
     #[serde(default)]
@@ -32,9 +32,9 @@ fn default_variant() -> String {
 pub struct AppearanceData {
     pub skins: Vec<SavedSkin>,
     pub active_skin_id: Option<String>,
-    /// Keyed by account UUID (for Microsoft) or lowercase name (for Offline).
+
     pub name_history: HashMap<String, Vec<String>>,
-    /// ISO-8601 timestamp of the last known name change, keyed by account key.
+
     pub last_name_change: HashMap<String, String>,
 }
 
@@ -57,10 +57,7 @@ pub fn skins_dir() -> PathBuf {
 }
 
 pub fn load_appearance() -> AppearanceData {
-    std::fs::read(crate::data_dir().join("appearance.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+    crate::load_json_value("appearance.json", AppearanceData::default())
 }
 
 pub fn save_appearance(data: &AppearanceData) {
@@ -74,7 +71,7 @@ pub fn account_key(account: &crate::Account) -> String {
         .unwrap_or_else(|| account.name.to_lowercase())
 }
 
-/// Returns how many whole days remain in the 30-day name-change cooldown, if locked.
+
 pub fn name_change_days_remaining(last_changed_iso: &str) -> Option<i64> {
     let parsed = DateTime::parse_from_rfc3339(last_changed_iso).ok()?;
     let unlock_at = parsed.with_timezone(&Utc) + Duration::days(30);
@@ -96,7 +93,7 @@ pub fn detect_slim_variant(img: &::image::RgbaImage) -> String {
     if img.height() < 64 || img.width() < 64 {
         return "classic".into();
     }
-    // In a 64x64 slim skin, the rightmost column of the right arm's front face (x=54..56, y=20..32) is transparent.
+
     let mut transparent = 0;
     let mut total = 0;
     for y in 20..32 {
@@ -171,9 +168,9 @@ pub fn pick_skin_file() -> Option<PathBuf> {
         .pick_file()
 }
 
-// ---------------------------------------------------------------------------
-// Mojang / Microsoft skin & name APIs
-// ---------------------------------------------------------------------------
+
+
+
 
 pub async fn fetch_profile_skin(token: String) -> Result<ProfileSkinInfo, String> {
     let client = reqwest::Client::new();
@@ -320,9 +317,9 @@ pub async fn change_minecraft_name(token: String, new_name: String) -> Result<()
     }
 }
 
-// ---------------------------------------------------------------------------
-// 3D Software Rasterizer for Minecraft Skins
-// ---------------------------------------------------------------------------
+
+
+
 
 #[derive(Clone)]
 pub struct SkinTexture {
@@ -349,7 +346,7 @@ impl SkinTexture {
         })
     }
 
-    /// Clean built-in classic Steve fallback skin so previews are never blank.
+
     pub fn default_steve() -> Self {
         let width = 64;
         let height = 64;
@@ -377,12 +374,12 @@ impl SkinTexture {
         let eye_blue = [74, 65, 165, 255];
         let mouth = [125, 76, 56, 255];
 
-        // Head
-        fill_rect(8, 0, 8, 8, hair); // top
-        fill_rect(16, 0, 8, 8, skin_dark); // bottom
-        fill_rect(0, 8, 8, 8, skin); // right
+
+        fill_rect(8, 0, 8, 8, hair);
+        fill_rect(16, 0, 8, 8, skin_dark);
+        fill_rect(0, 8, 8, 8, skin);
         fill_rect(0, 8, 8, 2, hair);
-        fill_rect(8, 8, 8, 8, skin); // front
+        fill_rect(8, 8, 8, 8, skin);
         fill_rect(8, 8, 8, 2, hair);
         fill_rect(8, 10, 1, 1, hair);
         fill_rect(15, 10, 1, 1, hair);
@@ -392,20 +389,20 @@ impl SkinTexture {
         fill_rect(14, 12, 1, 1, eye_white);
         fill_rect(11, 13, 2, 1, skin_dark);
         fill_rect(10, 14, 4, 1, mouth);
-        fill_rect(16, 8, 8, 8, skin); // left
+        fill_rect(16, 8, 8, 8, skin);
         fill_rect(16, 8, 8, 2, hair);
-        fill_rect(24, 8, 8, 8, hair); // back
+        fill_rect(24, 8, 8, 8, hair);
 
-        // Torso
-        fill_rect(20, 16, 8, 4, shirt_dark); // top
-        fill_rect(28, 16, 8, 4, shirt_dark); // bottom
-        fill_rect(16, 20, 4, 12, shirt_dark); // right
-        fill_rect(20, 20, 8, 12, shirt); // front
-        fill_rect(22, 20, 4, 2, skin); // collar
-        fill_rect(28, 20, 4, 12, shirt_dark); // left
-        fill_rect(32, 20, 8, 12, shirt); // back
 
-        // Right arm (and left arm mirrored)
+        fill_rect(20, 16, 8, 4, shirt_dark);
+        fill_rect(28, 16, 8, 4, shirt_dark);
+        fill_rect(16, 20, 4, 12, shirt_dark);
+        fill_rect(20, 20, 8, 12, shirt);
+        fill_rect(22, 20, 4, 2, skin);
+        fill_rect(28, 20, 4, 12, shirt_dark);
+        fill_rect(32, 20, 8, 12, shirt);
+
+
         for &(ox, oy) in &[(40, 16), (32, 48)] {
             fill_rect(ox + 4, oy, 4, 4, shirt_dark);
             fill_rect(ox + 8, oy, 4, 4, skin_dark);
@@ -419,7 +416,7 @@ impl SkinTexture {
             fill_rect(ox + 12, oy + 8, 4, 8, skin);
         }
 
-        // Right leg (and left leg)
+
         for &(ox, oy) in &[(0, 16), (16, 48)] {
             fill_rect(ox + 4, oy, 4, 4, pants_dark);
             fill_rect(ox + 8, oy, 4, 4, shoe);
@@ -462,12 +459,12 @@ impl Vec3 {
     }
 
     fn rotate(self, yaw: f32, pitch: f32) -> Self {
-        // Rotate around Y (yaw)
+
         let (sy, cy) = yaw.sin_cos();
         let x1 = self.x * cy + self.z * sy;
         let z1 = -self.x * sy + self.z * cy;
         let y1 = self.y;
-        // Rotate around X (pitch)
+
         let (sp, cp) = pitch.sin_cos();
         let y2 = y1 * cp - z1 * sp;
         let z2 = y1 * sp + z1 * cp;
@@ -531,7 +528,7 @@ impl UvRect {
     }
 }
 
-/// Renders a 3D Minecraft character preview into an `iced::widget::image::Handle`.
+
 pub fn render_skin_3d(
     skin: &SkinTexture,
     out_w: u32,
@@ -542,13 +539,13 @@ pub fn render_skin_3d(
     let mut color_buf = vec![0u8; (out_w * out_h * 4) as usize];
     let mut z_buf = vec![f32::NEG_INFINITY; (out_w * out_h) as usize];
 
-    // Projection setup: character spans y in [-16, 16] (height 32), centered at origin.
+
     let scale = (out_h as f32 * 0.82) / 33.5;
     let cam_dist = 64.0;
     let cx = out_w as f32 * 0.5;
     let cy = out_h as f32 * 0.485;
 
-    // Soft shadow ellipse under the feet
+
     let shadow_cx = cx;
     let shadow_cy = out_h as f32 * 0.92;
     let shadow_rx = scale * 9.5;
@@ -582,7 +579,7 @@ pub fn render_skin_3d(
         let e1 = rv[1].sub(rv[0]);
         let e2 = rv[3].sub(rv[0]);
         let normal = e2.cross(e1).normalize();
-        // Cull back faces (normals pointing away from camera along -Z).
+
         if normal.z <= 0.0 {
             return;
         }
@@ -594,7 +591,7 @@ pub fn render_skin_3d(
         };
         let p = [project(rv[0]), project(rv[1]), project(rv[2]), project(rv[3])];
 
-        // Sub-divide quad into two triangles: (0,1,2) and (0,2,3)
+
         let uvs = [(0.0f32, 0.0f32), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
         for &(i0, i1, i2) in &[(0usize, 1usize, 2usize), (0, 2, 3)] {
             let (x0, y0, z0) = p[i0];
@@ -660,7 +657,7 @@ pub fn render_skin_3d(
         }
     };
 
-    // Helper: add a box centered at (ox, oy, oz) with size (w, h, d) and standard Minecraft box UV layout.
+
     let mut draw_box = |ox: f32,
                         oy: f32,
                         oz: f32,
@@ -698,7 +695,7 @@ pub fn render_skin_3d(
         let top_uv = mk(uv_x + td, uv_y, tw, td);
         let bottom_uv = mk(uv_x + td + tw, uv_y, tw, td);
 
-        // Front (+Z)
+
         draw_quad(
             [
                 Vec3::new(x0, y1, z1),
@@ -709,7 +706,7 @@ pub fn render_skin_3d(
             front_uv,
             overlay,
         );
-        // Back (-Z)
+
         draw_quad(
             [
                 Vec3::new(x1, y1, z0),
@@ -720,7 +717,7 @@ pub fn render_skin_3d(
             back_uv,
             overlay,
         );
-        // Right side (-X in character space when facing +Z)
+
         draw_quad(
             [
                 Vec3::new(x0, y1, z0),
@@ -731,7 +728,7 @@ pub fn render_skin_3d(
             if mirror { left_uv } else { right_uv },
             overlay,
         );
-        // Left side (+X)
+
         draw_quad(
             [
                 Vec3::new(x1, y1, z1),
@@ -742,7 +739,7 @@ pub fn render_skin_3d(
             if mirror { right_uv } else { left_uv },
             overlay,
         );
-        // Top (+Y)
+
         draw_quad(
             [
                 Vec3::new(x0, y1, z0),
@@ -753,7 +750,7 @@ pub fn render_skin_3d(
             top_uv,
             overlay,
         );
-        // Bottom (-Y)
+
         draw_quad(
             [
                 Vec3::new(x0, y0, z1),
@@ -770,41 +767,41 @@ pub fn render_skin_3d(
     let arm_offset = 4.0 + arm_w * 0.5;
     let legacy = skin.is_legacy();
 
-    // Base inner layer
-    // Head: y center = 12 (top 16, bottom 8)
+
+
     draw_box(0.0, 12.0, 0.0, 8.0, 8.0, 8.0, 0.0, 0.0, 0.0, 8.0, 8.0, 8.0, false, false);
-    // Torso: y center = 2 (top 8, bottom -4)
+
     draw_box(0.0, 2.0, 0.0, 8.0, 12.0, 4.0, 0.0, 16.0, 16.0, 8.0, 12.0, 4.0, false, false);
-    // Right arm (-X)
+
     draw_box(-arm_offset, 2.0, 0.0, arm_w, 12.0, 4.0, 0.0, 40.0, 16.0, arm_w, 12.0, 4.0, false, false);
-    // Left arm (+X)
+
     if legacy {
         draw_box(arm_offset, 2.0, 0.0, arm_w, 12.0, 4.0, 0.0, 40.0, 16.0, arm_w, 12.0, 4.0, true, false);
     } else {
         draw_box(arm_offset, 2.0, 0.0, arm_w, 12.0, 4.0, 0.0, 32.0, 48.0, arm_w, 12.0, 4.0, false, false);
     }
-    // Right leg (-X): y center = -10 (top -4, bottom -16)
+
     draw_box(-2.0, -10.0, 0.0, 4.0, 12.0, 4.0, 0.0, 0.0, 16.0, 4.0, 12.0, 4.0, false, false);
-    // Left leg (+X)
+
     if legacy {
         draw_box(2.0, -10.0, 0.0, 4.0, 12.0, 4.0, 0.0, 0.0, 16.0, 4.0, 12.0, 4.0, true, false);
     } else {
         draw_box(2.0, -10.0, 0.0, 4.0, 12.0, 4.0, 0.0, 16.0, 48.0, 4.0, 12.0, 4.0, false, false);
     }
 
-    // Outer overlay layer
-    // Hat
+
+
     draw_box(0.0, 12.0, 0.0, 8.0, 8.0, 8.0, 0.45, 32.0, 0.0, 8.0, 8.0, 8.0, false, true);
     if !legacy {
-        // Jacket
+
         draw_box(0.0, 2.0, 0.0, 8.0, 12.0, 4.0, 0.25, 16.0, 32.0, 8.0, 12.0, 4.0, false, true);
-        // Right sleeve
+
         draw_box(-arm_offset, 2.0, 0.0, arm_w, 12.0, 4.0, 0.25, 40.0, 32.0, arm_w, 12.0, 4.0, false, true);
-        // Left sleeve
+
         draw_box(arm_offset, 2.0, 0.0, arm_w, 12.0, 4.0, 0.25, 48.0, 48.0, arm_w, 12.0, 4.0, false, true);
-        // Right pants
+
         draw_box(-2.0, -10.0, 0.0, 4.0, 12.0, 4.0, 0.25, 0.0, 32.0, 4.0, 12.0, 4.0, false, true);
-        // Left pants
+
         draw_box(2.0, -10.0, 0.0, 4.0, 12.0, 4.0, 0.25, 0.0, 48.0, 4.0, 12.0, 4.0, false, true);
     }
 

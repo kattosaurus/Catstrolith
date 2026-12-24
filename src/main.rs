@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_4, PI};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use iced::animation::{Animation, Easing};
@@ -19,7 +20,10 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 mod appearance;
+mod instance_import;
 mod mod_browser;
+mod modpack_import;
+mod secure_store;
 mod styles;
 
 const INSTANCE_ICON: &[u8] = include_bytes!("../assets/instance_inverted.png");
@@ -36,6 +40,10 @@ const FABRIC_API_PROJECT_ID: &str = "P7dR8mSH";
 const MICROSOFT_CLIENT_ID: &str = "59544aa8-b37a-46ea-81a1-7ecb58edd66c";
 const MICROSOFT_SCOPE: &str = "XboxLive.signin offline_access";
 const MICROSOFT_TOKEN_URL: &str = "https://login.microsoftonline.com/consumers/oauth2/v2.0/token";
+
+
+
+static MINECRAFT_EXITED: AtomicBool = AtomicBool::new(false);
 
 const TEXTURE: &[u8] = include_bytes!("../assets/texture.png");
 const TEXTURE_OPACITY: f32 = 0.0;
@@ -116,6 +124,8 @@ struct App {
     settings: LauncherSettings,
     ram_input: String,
     settings_error: String,
+    import_status: String,
+    importing: bool,
     sidebar_expanded: bool,
     is_maximized: bool,
     instance_icon: image::Handle,
@@ -172,6 +182,8 @@ struct App {
     #[cfg(windows)]
     tray_show_id: Option<tray_icon::menu::MenuId>,
     #[cfg(windows)]
+    tray_console_id: Option<tray_icon::menu::MenuId>,
+    #[cfg(windows)]
     tray_exit_id: Option<tray_icon::menu::MenuId>,
     device_prompt: Option<String>,
     player_head: Option<image::Handle>,
@@ -213,7 +225,7 @@ struct App {
     search_started: Instant,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Account {
     name: String,
     kind: String,
@@ -225,13 +237,43 @@ struct Account {
     refresh_token: Option<String>,
 }
 
-#[derive(Debug, Clone)]
+impl std::fmt::Debug for Account {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Account")
+            .field("name", &self.name)
+            .field("kind", &self.kind)
+            .field("uuid", &self.uuid)
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
+            .field("refresh_token", &self.refresh_token.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+#[derive(Clone)]
 struct DeviceCode {
     code: String,
     user_code: String,
     uri: String,
     interval: u64,
     expires: u64,
+}
+
+impl std::fmt::Debug for DeviceCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeviceCode")
+            .field("user_code", &self.user_code)
+            .field("uri", &self.uri)
+            .field("interval", &self.interval)
+            .field("expires", &self.expires)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for DeviceCode {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.code.zeroize();
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -278,17 +320,65 @@ fn save_settings(settings: &LauncherSettings) {
         let _ = std::fs::create_dir_all(parent);
     }
     if let Ok(bytes) = serde_json::to_vec_pretty(settings) {
-        let _ = std::fs::write(path, bytes);
+        let tmp = path.with_extension("conf.tmp");
+        if std::fs::write(&tmp, bytes).is_ok() {
+            let _ = secure_store::restrict_file_acl(&tmp);
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::rename(&tmp, &path);
+        }
     }
 }
 
 fn load_settings() -> LauncherSettings {
     let conf_path = settings_path();
-    std::fs::read(&conf_path)
-        .ok()
-        .or_else(|| std::fs::read(data_dir().join("settings.json")).ok())
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+    if let Ok(bytes) = std::fs::read(&conf_path) {
+        return serde_json::from_slice(&bytes).unwrap_or_default();
+    }
+    let legacy = data_dir().join("settings.json");
+    let Ok(bytes) = std::fs::read(&legacy) else {
+        return LauncherSettings::default();
+    };
+    let settings: LauncherSettings = serde_json::from_slice(&bytes).unwrap_or_default();
+    save_settings(&settings);
+    let _ = std::fs::remove_file(&legacy);
+    settings
+}
+
+fn accounts_path() -> PathBuf {
+    launcher_dir().join("accounts.enc")
+}
+
+fn legacy_accounts_path() -> PathBuf {
+    data_dir().join("accounts.json")
+}
+
+fn save_accounts_strict(accounts: &[Account]) -> Result<(), String> {
+    let bytes = serde_json::to_vec(accounts).map_err(|error| error.to_string())?;
+    secure_store::write_secret(&accounts_path(), &bytes)
+}
+
+
+
+fn load_accounts() -> Result<Vec<Account>, String> {
+    load_accounts_from(&accounts_path(), &legacy_accounts_path())
+}
+
+fn load_accounts_from(encrypted: &Path, legacy: &Path) -> Result<Vec<Account>, String> {
+    if encrypted.is_file() {
+        let bytes = secure_store::read_secret(encrypted)?;
+        return serde_json::from_slice(&bytes)
+            .map_err(|error| format!("Saved account data is invalid: {error}"));
+    }
+    if legacy.is_file() {
+        let bytes = std::fs::read(legacy).map_err(|error| error.to_string())?;
+        let accounts: Vec<Account> = serde_json::from_slice(&bytes)
+            .map_err(|error| format!("Saved account data is invalid: {error}"))?;
+        let bytes = serde_json::to_vec(&accounts).map_err(|error| error.to_string())?;
+        secure_store::write_secret(encrypted, &bytes)?;
+        secure_store::secure_delete(legacy);
+        return Ok(accounts);
+    }
+    Ok(Vec::new())
 }
 
 fn default_loader() -> String {
@@ -416,6 +506,18 @@ fn append_console_log(line: &str) {
     append_log_line(&console_log_path(), line);
 }
 
+
+fn hidden_command<S: AsRef<std::ffi::OsStr>>(program: S) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
 const UPDATE_BASE_URL: &str = "https://cdn.kattosaur.us/catstrolith/binaries/";
 const PRE_RELEASE_MESSAGE: &str = "Detected pre-release mode! If you're an user and you see this, it's bad!! Please report this as a bug at https://kattosaur.us/discord";
 
@@ -532,7 +634,7 @@ async fn check_for_launcher_update() -> Result<bool, String> {
 
     let Some(remote) = find_latest_release(&client).await? else {
         if target.is_file() && !same_executable {
-            std::process::Command::new(&target)
+            hidden_command(&target)
                 .args(std::env::args_os().skip(1))
                 .spawn()
                 .map_err(|error| format!("Could not start cached launcher: {error}"))?;
@@ -577,7 +679,7 @@ async fn check_for_launcher_update() -> Result<bool, String> {
     }
 
     if target.is_file() && (needs_download || !same_executable) {
-        std::process::Command::new(&target)
+        hidden_command(&target)
             .args(std::env::args_os().skip(1))
             .spawn()
             .map_err(|error| format!("Could not start updated launcher: {error}"))?;
@@ -695,16 +797,16 @@ fn open_mod_page(url: &str) -> Result<(), String> {
     }
 
     #[cfg(target_os = "windows")]
-    let result = std::process::Command::new("rundll32.exe")
+    let result = hidden_command("rundll32.exe")
         .arg("url.dll,FileProtocolHandler")
         .arg(parsed.as_str())
         .spawn();
     #[cfg(target_os = "macos")]
-    let result = std::process::Command::new("open")
+    let result = hidden_command("open")
         .arg(parsed.as_str())
         .spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
-    let result = std::process::Command::new("xdg-open")
+    let result = hidden_command("xdg-open")
         .arg(parsed.as_str())
         .spawn();
 
@@ -713,20 +815,46 @@ fn open_mod_page(url: &str) -> Result<(), String> {
         .map_err(|error| format!("Could not open the mod page: {error}"))
 }
 
-fn load_json<T: for<'a> Deserialize<'a>>(name: &str) -> Vec<T> {
-    std::fs::read(data_dir().join(name))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+fn load_json<T: Serialize + for<'a> Deserialize<'a>>(name: &str) -> Vec<T> {
+    load_json_value(name, Vec::new())
 }
 
+
+
+fn load_json_value<T: Serialize + for<'a> Deserialize<'a>>(name: &str, default: T) -> T {
+    let private = launcher_dir().join(name);
+    if private.is_file() {
+        return std::fs::read(&private)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or(default);
+    }
+    let legacy = data_dir().join(name);
+    let Ok(bytes) = std::fs::read(&legacy) else {
+        return default;
+    };
+    let Ok(value) = serde_json::from_slice::<T>(&bytes) else {
+        return default;
+    };
+    save_json(name, &value);
+    let _ = std::fs::remove_file(&legacy);
+    value
+}
+
+
+
 fn save_json<T: Serialize>(name: &str, value: &T) {
-    let dir = data_dir();
+    let dir = launcher_dir();
     let _ = std::fs::create_dir_all(&dir);
-    let _ = std::fs::write(
-        dir.join(name),
-        serde_json::to_vec_pretty(value).unwrap_or_default(),
-    );
+    let tmp = dir.join(format!("{name}.tmp"));
+    if let Ok(bytes) = serde_json::to_vec_pretty(value) {
+        if std::fs::write(&tmp, bytes).is_ok() {
+            let _ = secure_store::restrict_file_acl(&tmp);
+            let path = dir.join(name);
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
 }
 
 async fn begin_microsoft_login() -> Result<DeviceCode, String> {
@@ -1318,14 +1446,14 @@ async fn launch_instance(
         }
         let installed = install_result?;
         let version = launcher.load_version(&installed.version_id).map_err(|e| e.to_string())?;
-        let required_java = version.java_version.as_ref().map(|java| java.major_version as u32);
+        let (java, required_java, java_source) =
+            select_java_for_version(&version, &minecraft_dir, settings.install_java_if_missing)?;
         let account_name = account.name.clone();
         let launch_account = match (account.token, account.uuid) {
             (Some(token), Some(uuid)) => mc_launcher_core::account::Account::Microsoft { username: account.name, uuid, access_token: token },
             (None, Some(uuid)) => mc_launcher_core::account::Account::Offline { username: account.name, uuid },
             _ => mc_launcher_core::account::Account::offline(account.name),
         };
-        let java = find_compatible_java(required_java)?;
         let command = launcher.build_launch_command_from_version(&version, LaunchOptions {
             account: launch_account,
             java_executable: Some(java.clone()),
@@ -1340,18 +1468,20 @@ async fn launch_instance(
             .insert(0, format!("-Xmx{}M", settings.allocated_ram_mb));
         let log_path = console_log_path();
         let launch_log = format!(
-            "Starting Minecraft {} with {}\nJava: {}",
+            "Starting Minecraft {} with {}\nRequired Java: {} ({})\nJava: {}",
             instance.version,
             account_name,
+            required_java,
+            java_source,
             java.display()
         );
         append_log_line(&log_path, &launch_log);
-        let mut process = std::process::Command::new(&command.executable);
+        let mut process = hidden_command(&command.executable);
         process.args(&command.args).current_dir(&command.working_dir)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
         for (key, value) in command.env { process.env(key, value); }
-        let mut child = process.spawn().map_err(|e| format!("Could not start Java. Install Java {} or newer: {e}", required_java.unwrap_or(8)))?;
+        let mut child = process.spawn().map_err(|e| format!("Could not start Java {required_java}: {e}"))?;
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         if let Some(stdout) = stdout { pipe_console_output(stdout, log_path.clone()); }
@@ -1368,6 +1498,7 @@ async fn launch_instance(
                     let _ = writeln!(file, "Could not sync servers.dat: {error}");
                 }
             }
+            MINECRAFT_EXITED.store(true, Ordering::SeqCst);
         });
         Ok(format!("Launching {} with {}.", instance.name, account_name))
     }).await.map_err(|e| e.to_string())?
@@ -1385,73 +1516,215 @@ fn pipe_console_output<R: std::io::Read + Send + 'static>(stream: R, log_path: P
     });
 }
 
-fn find_compatible_java(required: Option<u32>) -> Result<PathBuf, String> {
-    let Some(required) = required else {
-        return Ok(PathBuf::from("java"));
+#[derive(Debug, Clone)]
+struct JavaCandidate {
+    executable: PathBuf,
+    major: u32,
+    patch: Vec<u32>,
+    component: Option<String>,
+}
+
+fn parse_java_version(text: &str) -> Option<(u32, Vec<u32>)> {
+    let version = text.split('"').nth(1).unwrap_or("");
+    let numbers: Vec<u32> = version
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .filter_map(|part| part.parse::<u32>().ok())
+        .collect();
+    let (major, patch) = match numbers.as_slice() {
+        [1, major, rest @ ..] => (*major, rest.to_vec()),
+        [major, rest @ ..] => (*major, rest.to_vec()),
+        [] => return None,
     };
-    let mut candidates = Vec::new();
+    (major > 0).then_some((major, patch))
+}
+
+fn java_version_of(executable: &Path) -> Option<(u32, Vec<u32>)> {
+    let mut cmd = hidden_command(executable);
+    cmd.arg("-version");
+    let output = cmd.output().ok()?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let text = if stderr.trim().is_empty() { &stdout } else { &stderr };
+    parse_java_version(text)
+}
+
+fn discover_java_candidates(minecraft_dir: &Path) -> Vec<JavaCandidate> {
+    let exe_name = if cfg!(windows) { "java.exe" } else { "java" };
+    let mut paths: Vec<(PathBuf, Option<String>)> = Vec::new();
+
+
+    if let Ok(entries) = std::fs::read_dir(minecraft_dir.join("runtime")) {
+        for entry in entries.flatten() {
+            let component = entry.file_name().to_string_lossy().into_owned();
+            if let Some(path) =
+                mc_launcher_core::runtime::get_executable_path(&component, minecraft_dir)
+            {
+                paths.push((path, Some(component)));
+            }
+        }
+    }
     if let Some(home) = std::env::var_os("JAVA_HOME") {
-        let bin = PathBuf::from(home).join("bin");
-        candidates.push(bin.join("java.exe"));
-        candidates.push(bin.join("java"));
+        paths.push((PathBuf::from(home).join("bin").join(exe_name), None));
     }
     if let Some(path) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path) {
-            candidates.push(dir.join(if cfg!(windows) { "java.exe" } else { "java" }));
+            paths.push((dir.join(exe_name), None));
         }
     }
+    let mut roots = Vec::new();
     if cfg!(windows) {
         for root in [
             r"C:\Program Files\Java",
+            r"C:\Program Files (x86)\Java",
             r"C:\Program Files\Eclipse Adoptium",
             r"C:\Program Files\Microsoft",
+            r"C:\Program Files\Amazon Corretto",
+            r"C:\Program Files\BellSoft",
         ] {
-            if let Ok(entries) = std::fs::read_dir(root) {
-                for entry in entries.flatten() {
-                    let bin = entry.path().join("bin");
-                    candidates.push(bin.join("java.exe"));
+            roots.push(PathBuf::from(root));
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let programs = PathBuf::from(local).join("Programs");
+            roots.push(programs.join("Java"));
+            roots.push(programs.join("Eclipse Adoptium"));
+        }
+    } else {
+        roots.push(PathBuf::from("/usr/lib/jvm"));
+        roots.push(PathBuf::from("/usr/lib/sdk"));
+        roots.push(PathBuf::from("/opt/java"));
+    }
+    for root in roots {
+        if let Ok(entries) = std::fs::read_dir(root) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    paths.push((path.join("bin").join(exe_name), None));
                 }
             }
         }
     }
-    candidates.dedup();
-    for java in candidates {
-        if !java.is_file() {
+
+    let mut seen = std::collections::HashSet::new();
+    let mut candidates = Vec::new();
+    for (path, component) in paths {
+        if !path.is_file() {
             continue;
         }
-        let mut cmd = std::process::Command::new(&java);
-        cmd.arg("-version");
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000);
-        }
-        let output = cmd.output();
-        let Ok(output) = output else {
+        let key = path.canonicalize().unwrap_or_else(|_| path.clone());
+        if !seen.insert(key) {
             continue;
-        };
-        let text = String::from_utf8_lossy(&output.stderr);
-        let text = if text.is_empty() {
-            String::from_utf8_lossy(&output.stdout)
-        } else {
-            text
-        };
-        let version = text.split('"').nth(1).unwrap_or("");
-        let mut parts = version
-            .split('.')
-            .filter_map(|part| part.parse::<u32>().ok());
-        let first = parts.next().unwrap_or(0);
-        let major = if first == 1 {
-            parts.next().unwrap_or(first)
-        } else {
-            first
-        };
-        if major >= required {
-            return Ok(java);
+        }
+        if let Some((major, patch)) = java_version_of(&path) {
+            candidates.push(JavaCandidate {
+                executable: path,
+                major,
+                patch,
+                component,
+            });
         }
     }
+    candidates
+}
+
+fn best_candidate<'a>(candidates: &'a [JavaCandidate], mut predicate: impl FnMut(&JavaCandidate) -> bool) -> Option<&'a JavaCandidate> {
+    candidates
+        .iter()
+        .filter(|c| predicate(c))
+        .max_by(|a, b| (a.major, &a.patch).cmp(&(b.major, &b.patch)))
+}
+
+
+
+fn select_java_for_version(
+    version: &mc_launcher_core::core::version::VersionJson,
+    minecraft_dir: &Path,
+    allow_install: bool,
+) -> Result<(PathBuf, u32, String), String> {
+    let requirement = version.java_version.as_ref();
+    let required = requirement.map(|java| java.major_version.max(0) as u32).unwrap_or(8);
+    let component = requirement
+        .map(|java| java.component.as_str())
+        .unwrap_or("jre-legacy");
+    let candidates = discover_java_candidates(minecraft_dir);
+
+
+    if let Some(candidate) = best_candidate(&candidates, |c| {
+        c.component.as_deref() == Some(component) && c.major == required
+    }) {
+        return Ok((
+            candidate.executable.clone(),
+            required,
+            format!("Minecraft runtime {component}"),
+        ));
+    }
+
+
+    if let Some(candidate) = best_candidate(&candidates, |c| c.major == required) {
+        return Ok((
+            candidate.executable.clone(),
+            required,
+            format!("system Java {}", candidate.major),
+        ));
+    }
+
+
+    if allow_install {
+        append_console_log(&format!(
+            "Java {required} ({component}) is missing; downloading the official Minecraft runtime..."
+        ));
+        match mc_launcher_core::runtime::install_jvm_runtime(
+            component,
+            minecraft_dir,
+            &mc_launcher_core::types::CallbackDict::default(),
+        ) {
+            Ok(()) => {
+                if let Some(path) =
+                    mc_launcher_core::runtime::get_executable_path(component, minecraft_dir)
+                {
+                    if let Some((major, _)) = java_version_of(&path) {
+                        append_console_log(&format!(
+                            "Installed Minecraft runtime {component} (Java {major})."
+                        ));
+                        return Ok((path, major, format!("Minecraft runtime {component}")));
+                    }
+                }
+                append_console_log(&format!(
+                    "The downloaded {component} runtime could not be verified."
+                ));
+            }
+            Err(error) => append_console_log(&format!(
+                "Could not download Minecraft runtime {component}: {error}"
+            )),
+        }
+    }
+
+
+
+    if required >= 9 {
+        let nearest_major = candidates
+            .iter()
+            .filter(|c| c.major > required && c.major <= required + 2)
+            .map(|c| c.major)
+            .min();
+        if let Some(candidate) =
+            nearest_major.and_then(|major| best_candidate(&candidates, |c| c.major == major))
+        {
+            append_console_log(&format!(
+                "Warning: Java {required} was not found; falling back to Java {} ({}).",
+                candidate.major,
+                candidate.executable.display()
+            ));
+            return Ok((
+                candidate.executable.clone(),
+                candidate.major,
+                format!("fallback Java {}", candidate.major),
+            ));
+        }
+    }
+
     Err(format!(
-        "This Minecraft version requires Java {required} or newer, but no compatible Java was found. Install Java {required} and set JAVA_HOME, then launch again."
+        "This Minecraft version requires Java {required} ({component}), but no compatible Java was found. Install Java {required} or enable 'Install Java if needed' in settings, then launch again."
     ))
 }
 
@@ -1466,7 +1739,16 @@ impl Default for App {
     fn default() -> Self {
         let now = Instant::now();
         let settings = load_settings();
-        let accounts: Vec<Account> = load_json("accounts.json");
+        let (accounts, accounts_error) = match load_accounts() {
+            Ok(accounts) => (accounts, None),
+            Err(error) => {
+                let message = format!(
+                    "Could not decrypt saved accounts: {error}. Your existing account data was left untouched."
+                );
+                append_console_log(&message);
+                (Vec::new(), Some(message))
+            }
+        };
         let instances: Vec<Instance> = load_json("instances.json");
         let instance_icons = instances
             .iter()
@@ -1534,6 +1816,8 @@ impl Default for App {
             name: "Play".to_string(),
             ram_input: settings.allocated_ram_mb.to_string(),
             settings_error: String::new(),
+            import_status: String::new(),
+            importing: false,
             settings,
             sidebar_expanded: false,
             is_maximized: false,
@@ -1574,7 +1858,7 @@ impl Default for App {
             loader_versions_loading: false,
             loader_versions_error: None,
             versions: Vec::new(),
-            status: String::new(),
+            status: accounts_error.unwrap_or_default(),
             mod_search_query: String::new(),
             mod_target_instance,
             mod_search_results: Vec::new(),
@@ -1592,6 +1876,8 @@ impl Default for App {
             tray_icon: None,
             #[cfg(windows)]
             tray_show_id: None,
+            #[cfg(windows)]
+            tray_console_id: None,
             #[cfg(windows)]
             tray_exit_id: None,
             device_prompt: None,
@@ -1659,6 +1945,12 @@ enum Message {
     InstallJavaChanged(bool),
     OpenConsoleChanged(bool),
     SynchronizeServersChanged(bool),
+    ChooseImportFolder,
+    ImportFolderChosen(Option<PathBuf>),
+    ImportFinished(Result<instance_import::ImportReport, String>),
+    ChooseImportPack,
+    ImportPackChosen(Option<PathBuf>),
+    ImportPackFinished(Result<modpack_import::ImportedModpack, String>),
     CardHover(String, bool),
     ChangeTab(String),
     WindowAction(WindowAction),
@@ -1666,6 +1958,8 @@ enum Message {
     WindowOpened,
     WindowCloseRequested(window::Id),
     TrayShow,
+    TrayOpenConsole,
+    MinecraftExited,
     #[cfg(windows)]
     TrayMenuEvent(tray_icon::menu::MenuId),
     MaximizedChanged(bool),
@@ -1683,6 +1977,7 @@ enum Message {
     LoaderVersionsLoaded(String, String, Result<Vec<String>, String>),
     LaunchInstance(usize),
     ToggleInstanceMenu(usize, bool),
+    OpenInstanceFolder(usize),
     ChangeInstanceName(usize),
     RenameInstanceDraftChanged(String),
     SaveInstanceName,
@@ -1780,9 +2075,11 @@ impl App {
         use tray_icon::menu::{Menu, MenuItem, PredefinedMenuItem};
         let menu = Menu::new();
         let show = MenuItem::new("Show Catstrolith", true, None);
+        let console = MenuItem::new("Open Console", true, None);
         let exit = MenuItem::new("Exit", true, None);
         let separator = PredefinedMenuItem::separator();
         if menu.append(&show).is_err()
+            || menu.append(&console).is_err()
             || menu.append(&separator).is_err()
             || menu.append(&exit).is_err()
         {
@@ -1798,12 +2095,30 @@ impl App {
         {
             Ok(tray) => {
                 self.tray_show_id = Some(show.id().clone());
+                self.tray_console_id = Some(console.id().clone());
                 self.tray_exit_id = Some(exit.id().clone());
                 self.tray_icon = Some(tray);
                 append_console_log("System tray icon is ready.");
             }
             Err(error) => append_console_log(&format!("Could not create the tray icon: {error}")),
         }
+    }
+
+    fn persist_accounts(&mut self) {
+        if let Err(error) = save_accounts_strict(&self.accounts) {
+            let message = format!("Could not securely save accounts: {error}");
+            append_console_log(&message);
+            self.status = message;
+        }
+    }
+
+    fn show_main_window(&self) -> Task<Message> {
+        self.main_window
+            .map(|id| {
+                window::set_mode::<()>(id, window::Mode::Windowed)
+                    .then(move |_| window::gain_focus::<Message>(id))
+            })
+            .unwrap_or_else(Task::none)
     }
 
     fn boot() -> (Self, Task<Message>) {
@@ -1876,6 +2191,7 @@ impl App {
             close_requests,
             tray,
             drag_events,
+            Subscription::run(minecraft_exit_events),
             Subscription::run(startup_versions),
         ])
     }
@@ -1963,6 +2279,29 @@ impl App {
                 .instances
                 .get(*index)
                 .map(|instance| format!("Choosing an icon for {}.", instance.name)),
+            Message::OpenInstanceFolder(index) => self
+                .instances
+                .get(*index)
+                .map(|instance| format!("Opening the folder for {}.", instance.name)),
+            Message::ChooseImportFolder => Some("Choosing a folder to import instances from.".into()),
+            Message::ChooseImportPack => Some("Choosing a modpack file to import.".into()),
+            Message::ImportPackChosen(Some(path)) => {
+                Some(format!("Importing modpack {}…", path.display()))
+            }
+            Message::ImportPackFinished(Ok(imported)) => Some(format!(
+                "Imported the {} modpack ({} instance).",
+                imported.instance.name, imported.instance.version
+            )),
+            Message::ImportFolderChosen(Some(path)) => {
+                Some(format!("Scanning {} for instances.", path.display()))
+            }
+            Message::ImportFinished(Ok(report)) => Some(format!(
+                "Imported {} instance(s) from {}.",
+                report.imported.len(),
+                report.launcher
+            )),
+            Message::TrayOpenConsole => Some("Reopening the Catstrolith console.".into()),
+            Message::MinecraftExited => Some("Minecraft exited; restoring the launcher window.".into()),
             Message::ChangeInstanceName(index) => self
                 .instances
                 .get(*index)
@@ -2071,8 +2410,11 @@ impl App {
             | Message::AddOfflineAccount
             | Message::MicrosoftSignIn
             | Message::ChooseInstanceIcon(_)
+            | Message::OpenInstanceFolder(_)
             | Message::ChangeInstanceName(_)
-            | Message::AskDeleteInstance(_) => {}
+            | Message::AskDeleteInstance(_)
+            | Message::TrayOpenConsole
+            | Message::MinecraftExited => {}
             Message::Tick(_)
             | Message::Resized(_, _)
             | Message::ConfigHover(_)
@@ -2177,6 +2519,189 @@ impl App {
                 save_settings(&self.settings);
                 Task::none()
             }
+            Message::ChooseImportFolder => {
+                if self.importing {
+                    return Task::none();
+                }
+                self.import_status = "Choose the instances folder from your other launcher…".into();
+                Task::perform(
+                    async {
+                        rfd::AsyncFileDialog::new()
+                            .pick_folder()
+                            .await
+                            .map(|folder| folder.path().to_owned())
+                    },
+                    Message::ImportFolderChosen,
+                )
+            }
+            Message::ImportFolderChosen(Some(path)) => {
+                self.importing = true;
+                self.import_status = format!("Scanning {}…", path.display());
+                let existing_names = self.instances.iter().map(|i| i.name.clone()).collect::<Vec<_>>();
+                let known_versions = self.versions.clone();
+                let target_dir = instances_dir();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            instance_import::import_from_folder(
+                                &path,
+                                &existing_names,
+                                &known_versions,
+                                &target_dir,
+                            )
+                        })
+                        .await
+                        .map_err(|error| format!("Import failed: {error}"))
+                    },
+                    Message::ImportFinished,
+                )
+            }
+            Message::ImportFolderChosen(None) => {
+                self.import_status = "Import cancelled.".into();
+                Task::none()
+            }
+            Message::ImportFinished(result) => {
+                self.importing = false;
+                match result {
+                    Ok(report) => {
+                        let count = report.imported.len();
+                        for instance in report.imported {
+                            let mut card = CardAnim::settled();
+                            card.presence = transition(420);
+                            card.presence.go_mut(true, now);
+                            self.cards.insert(instance.name.to_lowercase(), card);
+                            self.instances.push(instance);
+                        }
+                        if count > 0 {
+                            if self.mod_target_instance.is_none() {
+                                self.mod_target_instance =
+                                    self.instances.first().map(|i| i.name.clone());
+                                self.fabric_api_installed = self
+                                    .mod_target_instance
+                                    .as_deref()
+                                    .is_some_and(has_fabric_api);
+                            }
+                            save_json("instances.json", &self.instances);
+                        }
+                        let mut summary = if count == 0 {
+                            format!("No instances imported from {}.", report.launcher)
+                        } else {
+                            format!("Imported {count} instance(s) from {}.", report.launcher)
+                        };
+                        for line in report.skipped.iter().chain(report.warnings.iter()) {
+                            append_console_log(&format!("Import: {line}"));
+                        }
+                        if !report.skipped.is_empty() {
+                            summary.push_str(&format!(
+                                " Skipped {}: {}.",
+                                report.skipped.len(),
+                                report.skipped.join("; ")
+                            ));
+                        }
+                        if !report.warnings.is_empty() {
+                            summary.push_str(&format!(
+                                " Warnings: {}.",
+                                report.warnings.join("; ")
+                            ));
+                        }
+                        self.import_status = summary;
+                        self.status = if count > 0 {
+                            format!("Imported {count} instance(s) from {}.", report.launcher)
+                        } else {
+                            format!("No instances imported from {}.", report.launcher)
+                        };
+                    }
+                    Err(error) => {
+                        self.import_status = error.clone();
+                        self.status = error;
+                    }
+                }
+                Task::none()
+            }
+            Message::ChooseImportPack => {
+                if self.importing {
+                    return Task::none();
+                }
+                self.import_status = "Choose a .mrpack or CurseForge .zip modpack file…".into();
+                Task::perform(
+                    async {
+                        rfd::AsyncFileDialog::new()
+                            .add_filter("Modpacks", &["mrpack", "zip"])
+                            .pick_file()
+                            .await
+                            .map(|file| file.path().to_owned())
+                    },
+                    Message::ImportPackChosen,
+                )
+            }
+            Message::ImportPackChosen(Some(path)) => {
+                self.importing = true;
+                self.import_status = format!("Importing modpack {}…", path.display());
+                self.status = format!("Importing modpack {}…", path.file_name().unwrap_or_default().to_string_lossy());
+                let existing_names = self.instances.iter().map(|i| i.name.clone()).collect::<Vec<_>>();
+                let known_versions = self.versions.clone();
+                let target_dir = instances_dir();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            modpack_import::import_modpack(
+                                &path,
+                                &existing_names,
+                                &known_versions,
+                                &target_dir,
+                            )
+                        })
+                        .await
+                        .unwrap_or_else(|error| Err(format!("Import failed: {error}")))
+                    },
+                    Message::ImportPackFinished,
+                )
+            }
+            Message::ImportPackChosen(None) => {
+                self.import_status = "Modpack import cancelled.".into();
+                Task::none()
+            }
+            Message::ImportPackFinished(result) => {
+                self.importing = false;
+                match result {
+                    Ok(imported) => {
+                        let mut card = CardAnim::settled();
+                        card.presence = transition(420);
+                        card.presence.go_mut(true, now);
+                        self.cards.insert(imported.instance.name.to_lowercase(), card);
+                        let instance_name = imported.instance.name.clone();
+                        let version = imported.instance.version.clone();
+                        self.instances.push(imported.instance);
+                        if self.mod_target_instance.is_none() {
+                            self.mod_target_instance = Some(instance_name.clone());
+                            self.fabric_api_installed =
+                                self.mod_target_instance.as_deref().is_some_and(has_fabric_api);
+                        }
+                        save_json("instances.json", &self.instances);
+                        for warning in &imported.warnings {
+                            append_console_log(&format!("Modpack import ({instance_name}): {warning}"));
+                        }
+                        let mut summary = format!(
+                            "Imported {instance_name} (Minecraft {version}), downloaded {} file(s).",
+                            imported.downloaded
+                        );
+                        if !imported.warnings.is_empty() {
+                            summary.push_str(&format!(
+                                " {} warning(s): {}.",
+                                imported.warnings.len(),
+                                imported.warnings.join("; ")
+                            ));
+                        }
+                        self.import_status = summary;
+                        self.status = format!("Imported modpack {instance_name}.");
+                    }
+                    Err(error) => {
+                        self.import_status = error.clone();
+                        self.status = error;
+                    }
+                }
+                Task::none()
+            }
             Message::CardHover(name, hovered) => {
                 self.card_anim(&name).hover.go_mut(hovered, now);
                 Task::none()
@@ -2232,22 +2757,18 @@ impl App {
                 window::minimize(id, true)
             }
             Message::WindowCloseRequested(_) => Task::none(),
-            Message::TrayShow => self
-                .main_window
-                .map(|id| {
-                    window::set_mode::<()>(id, window::Mode::Windowed)
-                        .then(move |_| window::gain_focus::<Message>(id))
-                })
-                .unwrap_or_else(Task::none),
+            Message::TrayShow => self.show_main_window(),
+            Message::TrayOpenConsole => {
+                start_console();
+                Task::none()
+            }
+            Message::MinecraftExited => self.show_main_window(),
             #[cfg(windows)]
             Message::TrayMenuEvent(id) => {
                 if self.tray_show_id.as_ref() == Some(&id) {
-                    self.main_window
-                        .map(|window_id| {
-                            window::set_mode::<()>(window_id, window::Mode::Windowed)
-                                .then(move |_| window::gain_focus::<Message>(window_id))
-                        })
-                        .unwrap_or_else(Task::none)
+                    Task::done(Message::TrayShow)
+                } else if self.tray_console_id.as_ref() == Some(&id) {
+                    Task::done(Message::TrayOpenConsole)
                 } else if self.tray_exit_id.as_ref() == Some(&id) {
                     stop_console();
                     iced::exit()
@@ -2310,7 +2831,7 @@ impl App {
                         refresh_token: None,
                     });
                     self.active_account = Some(self.accounts.len() - 1);
-                    save_json("accounts.json", &self.accounts);
+                    self.persist_accounts();
                     self.account_name.clear();
                     self.account_menu = false;
                     self.status = "Offline account added.".into();
@@ -2426,7 +2947,7 @@ impl App {
                             Self::push_name_history(&mut self.appearance, &key, &old);
                             acc.name = info.current_name.clone();
                             self.name_draft = info.current_name.clone();
-                            save_json("accounts.json", &self.accounts);
+                            self.persist_accounts();
                         }
                     }
                 }
@@ -2526,7 +3047,7 @@ impl App {
                     if let Some(acc) = self.accounts.get_mut(index) {
                         acc.name = new_name.clone();
                     }
-                    save_json("accounts.json", &self.accounts);
+                    self.persist_accounts();
                     appearance::save_appearance(&self.appearance);
                     self.appearance_status = format!("Username updated to {new_name}.");
                     Task::none()
@@ -2547,7 +3068,7 @@ impl App {
                         self.name_change_unlock_text = appearance::format_unlock_date(&now_iso);
                         acc.name = new_name.clone();
                         self.name_draft = new_name.clone();
-                        save_json("accounts.json", &self.accounts);
+                        self.persist_accounts();
                         appearance::save_appearance(&self.appearance);
                     }
                 }
@@ -2819,6 +3340,20 @@ impl App {
                 };
                 Task::none()
             }
+            Message::OpenInstanceFolder(index) => {
+                self.open_instance_menu = None;
+                if let Some(instance) = self.instances.get(index) {
+                    let path = app_instance_dir(&instance.name);
+                    if let Err(error) = std::fs::create_dir_all(&path) {
+                        self.status = format!("Could not create instance folder: {error}");
+                    } else if let Err(error) = open_path(&path) {
+                        self.status = format!("Could not open instance folder: {error}");
+                    } else {
+                        self.status = format!("Opened folder for {}.", instance.name);
+                    }
+                }
+                Task::none()
+            }
             Message::ChangeInstanceName(index) => {
                 if let Some(instance) = self.instances.get(index) {
                     self.rename_draft = instance.name.clone();
@@ -3000,7 +3535,7 @@ impl App {
                             .find(|a| a.kind == account.kind && a.name == account.name)
                         {
                             *slot = account;
-                            save_json("accounts.json", &self.accounts);
+                            self.persist_accounts();
                         }
                         self.recent_instances
                             .retain(|name| !name.eq_ignore_ascii_case(&instance_name));
@@ -3188,7 +3723,7 @@ impl App {
                             self.accounts.push(account);
                             self.active_account = Some(self.accounts.len() - 1);
                         }
-                        save_json("accounts.json", &self.accounts);
+                        self.persist_accounts();
                         self.account_menu = false;
                         self.device_prompt = None;
                         self.status = "Microsoft account signed in.".into();
@@ -3610,6 +4145,12 @@ impl App {
                                 .padding([2, 8])
                                 .on_press(Message::ChangeInstanceName(index))
                                 .style(styles::faded_button(styles::instance_menu_button, menu_p)),
+                            button(text("Open Instance Folder").size(14))
+                                .width(Fill)
+                                .height(26)
+                                .padding([2, 8])
+                                .on_press(Message::OpenInstanceFolder(index))
+                                .style(styles::faded_button(styles::instance_menu_button, menu_p)),
                             button(text("Delete Instance"))
                                 .width(Fill)
                                 .height(26)
@@ -3619,7 +4160,7 @@ impl App {
                         ]
                         .spacing(3),
                     )
-                    .width(148)
+                    .width(186)
                     .padding(5)
                     .style(styles::faded_container(styles::popup, menu_p))
                     .into()
@@ -3731,6 +4272,12 @@ impl App {
                                 .padding([2, 8])
                                 .on_press(Message::ChangeInstanceName(index))
                                 .style(styles::faded_button(styles::instance_menu_button, menu_p)),
+                            button(text("Open Instance Folder").size(14))
+                                .width(Fill)
+                                .height(26)
+                                .padding([2, 8])
+                                .on_press(Message::OpenInstanceFolder(index))
+                                .style(styles::faded_button(styles::instance_menu_button, menu_p)),
                             button(text("Delete Instance"))
                                 .width(Fill)
                                 .height(26)
@@ -3740,7 +4287,7 @@ impl App {
                         ]
                         .spacing(3),
                     )
-                    .width(148)
+                    .width(186)
                     .padding(5)
                     .style(styles::faded_container(styles::popup, menu_p))
                     .into()
@@ -3881,24 +4428,36 @@ impl App {
             }
             scrollable(
                 column![
-                    container(
-                        column![
+                    container({
+                        let mut library = column![
                             text("Quick play").size(19).font(semibold()),
                             quick_section,
                             row![
                                 text("Library").size(19).font(semibold()),
                                 iced::widget::Space::new().width(Fill),
+                                button(text(if self.importing {
+                                    "Importing…"
+                                } else {
+                                    "Import Instance"
+                                }).font(quicksand()))
+                                    .on_press_maybe(
+                                        (!self.importing).then_some(Message::ChooseImportPack)
+                                    )
+                                    .padding([9, 16])
+                                    .style(styles::secondary_button),
                                 button(text("+ Create Instance").font(quicksand()))
                                     .on_press(Message::OpenCreateInstance)
                                     .style(styles::primary_button),
                             ]
                             .align_y(Center)
                             .spacing(8),
-                            library_rows
-                        ]
-                        .spacing(12)
-                        .width(Fill),
-                    )
+                        ];
+                        if !self.import_status.is_empty() {
+                            library = library
+                                .push(text(&self.import_status).size(12).style(faded(0.8)));
+                        }
+                        library.push(library_rows).spacing(12).width(Fill)
+                    })
                     .width(Fill)
                     .padding(24),
                 ]
@@ -4288,6 +4847,37 @@ impl App {
                 .style(styles::library_card),
             ]
             .spacing(10);
+            settings_page = settings_page.push(
+                container(
+                    row![
+                        column![
+                            text("Import instances from another launcher").size(15).font(semibold()),
+                            text("Find and convert instances from ATLauncher, Prism Launcher, Modrinth App, CurseForge, the official launcher, or custom folders.")
+                                .size(12)
+                                .style(faded(0.65)),
+                        ]
+                        .spacing(4)
+                        .width(Fill),
+                        button(text(if self.importing {
+                            "Importing…"
+                        } else {
+                            "Choose folder…"
+                        }).font(quicksand()))
+                            .on_press_maybe((!self.importing).then_some(Message::ChooseImportFolder))
+                            .padding([9, 16])
+                            .style(styles::primary_button),
+                    ]
+                    .spacing(16)
+                    .align_y(Center),
+                )
+                .width(Fill)
+                .padding(14)
+                .style(styles::library_card),
+            );
+            if !self.import_status.is_empty() {
+                settings_page =
+                    settings_page.push(text(&self.import_status).size(12).style(faded(0.8)));
+            }
             if !self.settings_error.is_empty() {
                 settings_page = settings_page.push(text(&self.settings_error).size(12));
             }
@@ -4880,6 +5470,20 @@ impl App {
 }
 
 
+fn minecraft_exit_events() -> impl iced::futures::Stream<Item = Message> {
+    iced::stream::channel(1, async |mut output| {
+        use iced::futures::SinkExt;
+        loop {
+            futures_timer::Delay::new(Duration::from_millis(250)).await;
+            if MINECRAFT_EXITED.swap(false, Ordering::SeqCst)
+                && output.send(Message::MinecraftExited).await.is_err()
+            {
+                return;
+            }
+        }
+    })
+}
+
 fn animation_ticks() -> impl iced::futures::Stream<Item = Message> {
     iced::stream::channel(1, async |mut output| {
         use iced::futures::SinkExt;
@@ -5371,11 +5975,11 @@ impl ConsoleApp {
 
 fn open_path(path: &Path) -> std::io::Result<std::process::Child> {
     #[cfg(target_os = "windows")]
-    let command = std::process::Command::new("explorer.exe").arg(path).spawn();
+    let command = hidden_command("explorer.exe").arg(path).spawn();
     #[cfg(target_os = "macos")]
-    let command = std::process::Command::new("open").arg(path).spawn();
+    let command = hidden_command("open").arg(path).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
-    let command = std::process::Command::new("xdg-open").arg(path).spawn();
+    let command = hidden_command("xdg-open").arg(path).spawn();
     command
 }
 
@@ -5432,7 +6036,16 @@ fn stop_console() {
 }
 
 fn start_console() {
-    stop_console();
+    if let Ok(mut guard) = CONSOLE_CHILD.lock() {
+        if let Some(child) = guard.as_mut() {
+            match child.try_wait() {
+                Ok(None) => return,
+                _ => {
+                    guard.take();
+                }
+            }
+        }
+    }
     let log_path = console_log_path();
     if let Some(parent) = log_path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -5441,7 +6054,7 @@ fn start_console() {
     append_console_log("Catstrolith started.");
 
     if let Ok(executable) = std::env::current_exe() {
-        if let Ok(child) = std::process::Command::new(executable)
+        if let Ok(child) = hidden_command(executable)
             .arg("--console")
             .arg(log_path)
             .arg("Catstrolith")
@@ -5454,7 +6067,29 @@ fn start_console() {
     }
 }
 
+#[cfg(windows)]
+fn hide_process_console() {
+    use windows_sys::Win32::System::Console::{AllocConsole, GetConsoleWindow};
+    use windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow;
+
+
+
+
+
+
+    unsafe {
+        if GetConsoleWindow().is_null() && AllocConsole() != 0 {
+            let hwnd = GetConsoleWindow();
+            if !hwnd.is_null() {
+                ShowWindow(hwnd, 0);
+            }
+        }
+    }
+}
+
 fn main() -> iced::Result {
+    #[cfg(windows)]
+    hide_process_console();
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() == Some(std::ffi::OsStr::new("--console")) {
         let log = args
@@ -5501,4 +6136,85 @@ fn app_icon() -> Option<window::Icon> {
     let decoded = ::image::load_from_memory(APP_ICON).ok()?.to_rgba8();
     let (width, height) = decoded.dimensions();
     window::icon::from_rgba(decoded.into_raw(), width, height).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_java_versions() {
+        assert_eq!(
+            parse_java_version("openjdk version \"17.0.12\" 2024-07-16"),
+            Some((17, vec![0, 12]))
+        );
+        assert_eq!(
+            parse_java_version("java version \"1.8.0_452\""),
+            Some((8, vec![0, 452]))
+        );
+        assert_eq!(
+            parse_java_version("openjdk version \"25.0.5\" 2025-10-21"),
+            Some((25, vec![0, 5]))
+        );
+        assert_eq!(parse_java_version("not a java version"), None);
+    }
+
+    #[test]
+    fn migrates_legacy_plaintext_accounts_and_redacts_debug() {
+        let dir = tempfile::tempdir().unwrap();
+        let encrypted = dir.path().join("accounts.enc");
+        let legacy = dir.path().join("accounts.json");
+        let account = Account {
+            name: "Steve".into(),
+            kind: "Microsoft".into(),
+            token: Some("super-secret-access-token".into()),
+            uuid: Some("uuid".into()),
+            refresh_token: Some("super-secret-refresh-token".into()),
+        };
+        std::fs::write(&legacy, serde_json::to_vec(&[account]).unwrap()).unwrap();
+
+        let loaded = load_accounts_from(&encrypted, &legacy).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].token.as_deref(), Some("super-secret-access-token"));
+        assert!(!legacy.exists());
+        assert!(!std::fs::read(&encrypted)
+            .unwrap()
+            .windows(10)
+            .any(|w| w == b"super-secr"));
+        let debug = format!("{:?}", loaded[0]);
+        assert!(!debug.contains("super-secret"));
+        assert!(debug.contains("<redacted>"));
+
+
+        std::fs::write(&legacy, b"[]").unwrap();
+        let loaded_again = load_accounts_from(&encrypted, &legacy).unwrap();
+        assert_eq!(loaded_again.len(), 1);
+    }
+
+    #[test]
+    fn picks_exact_major_with_newest_patch() {
+        let candidates = vec![
+            JavaCandidate {
+                executable: PathBuf::from("java17-old"),
+                major: 17,
+                patch: vec![0, 5],
+                component: None,
+            },
+            JavaCandidate {
+                executable: PathBuf::from("java25"),
+                major: 25,
+                patch: vec![0, 5],
+                component: None,
+            },
+            JavaCandidate {
+                executable: PathBuf::from("java17-new"),
+                major: 17,
+                patch: vec![0, 12],
+                component: None,
+            },
+        ];
+        let chosen = best_candidate(&candidates, |c| c.major == 17).unwrap();
+        assert_eq!(chosen.executable, PathBuf::from("java17-new"));
+        assert!(best_candidate(&candidates, |c| c.major == 21).is_none());
+    }
 }

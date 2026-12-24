@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="Catstrolith Launcher is a new and modern Minecraft launcher, built for speed, simplicity and ease of use. Built on Rust, it is fast, lightweight and secure.">
+  <link rel="icon" href="../icon.png">
+  <title>Catstrolith | A Minecraft Launcher</title>
+  <style>
+    :root { color-scheme: dark; --bg:#000000; --panel:#0a090d; --raised:#17151c; --line:#24212b; --text:#e6e3ee; --muted:#8e899e; --hypermuted:#474550; --accent:#9c68b3; --accent-ink:#000000; }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; scrollbar-width:thin; scrollbar-color:#24212b #000000; }
+    @supports not (scrollbar-color: auto) {
+      ::-webkit-scrollbar { width:8px; }
+      ::-webkit-scrollbar-track { background:#000000; }
+      ::-webkit-scrollbar-thumb { background:#24212b; border-radius:8px; }
+    }
+    body { margin:0; min-height:100dvh; display:flex; flex-direction:column; background:var(--bg); color:var(--text); font:16px/1.6 "Segoe UI",system-ui,-apple-system,Roboto,sans-serif; }
+    a { color:inherit; text-decoration:none; }
+    a:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
+    .wrap { width:min(1040px,100%); margin:0 auto; padding-inline:24px; padding-bottom:250px; }
+    .wrap2 { width:min(1040px,100%); margin:0 auto; padding-inline:24px; padding-bottom:25px; }
+    .footerwrap { width:min(1040px,100%); margin:0 auto; padding-inline:5px; padding-bottom:25px; color:var(--hypermuted); font-size:.88rem; text-align:center; font-weight:300; }
+    body { timeline-scope:--moon; }
+    .topbar { position:sticky; top:0; z-index:10; background:#00000000; padding-top:env(safe-area-inset-top,0px); }
+    .topbar .wrap { display:flex; align-items:center; justify-content:center; padding-block:14px; }
+    #features { scroll-margin-top:120px; }
+    @keyframes fade-in { from { opacity:0; } }
+    body { animation:fade-in 1.2s ease both; }
+    @keyframes show-nav { from { opacity:0; pointer-events:none; } to { opacity:1; } }
+    @supports (animation-timeline: view()) and (timeline-scope: --moon) {
+      .banner { view-timeline-name:--moon; }
+      .topbar { animation:show-nav ease-in-out both; animation-timeline:--moon; animation-range:exit 35% exit 110%; }
+      .topbar:focus-within { animation:none; }
+    }
+    @media (prefers-reduced-motion: reduce) { body { animation:none; } }
+    .brand { display:inline-flex; align-items:center; gap:10px; font-weight:200; }
+    .titlepp { padding-top: 35px; }
+    .brand img { width:32px; height:32px; border-radius:6px; }
+    .hero { text-align:center; padding-bottom:35px; }
+    .banner { display:block; position:relative; left:20px; width:100%; aspect-ratio:16/9; max-height:560px; object-fit:cover; object-position:center 45%;
+      -webkit-mask-image:radial-gradient(ellipse closest-side,#000 55%,transparent 100%); mask-image:radial-gradient(ellipse closest-side,#000 55%,transparent 100%); }
+    .beta { position:relative; margin:-4% 0 4px; color:var(--hypermuted); font-size:.88rem; font-weight:600; letter-spacing:.3em; text-indent:.3em; }
+    h1 { position:relative; max-width:18ch; margin:0 auto 28px; font-size:clamp(2.2rem,5vw,3.8rem); font-weight:650; line-height:1.08; letter-spacing:-.035em; }
+    .terms h2 { margin:28px 0 4px; font-size:1.02rem; }
+    .terms p { margin:0 0 8px; }
+    .terms a { color:var(--accent); }
+    .updated { color:var(--muted); font-size:.88rem; }
+    @media (max-width:600px) { .banner { aspect-ratio:1; } }
+    .button { display:inline-flex; align-items:center; min-height:46px; padding:0 18px; border-radius:6px; background:#ffffff00; color:#989898; font-weight:600; }
+    .button:hover { filter:brightness(1.1); }
+    main { flex:1; padding-bottom:300px; }
+    .features { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:28px; }
+    .features article { padding-top:16px; border-top:1px solid var(--line); }
+    .features h2 { margin:0 0 6px; font-size:1.02rem; }
+    .features p { margin:0; color:var(--muted); font-size:.93rem; }
+    footer { background:#000000; padding-block:24px max(24px,env(safe-area-inset-bottom)); color:var(--muted); font-size:.88rem; }
+    footer p { margin:0 0 4px; }
+    @media (prefers-reduced-motion: reduce) { html { scroll-behavior:auto; } }
+    @keyframes settle {
+      0% { opacity:0; transform:translateY(-48px) rotate(-4deg); }
+      55% { opacity:.8; transform:translateY(-12px) rotate(2deg); }
+      80% { transform:translateY(2px) rotate(-.7deg); }
+      100% { opacity:1; transform:none; }
+    }
+    @supports (animation-timeline: view()) {
+      @media (prefers-reduced-motion: no-preference) {
+        .features article { animation:settle linear both; animation-timeline:view(); animation-range:entry 0% entry 300%; }
+        .features article:nth-child(2) { animation-range:entry 15% entry 320%; }
+        .features article:nth-child(3) { animation-range:entry 30% entry 340%; }
+        .features article:nth-child(4) { animation-range:entry 45% entry 360%; }
+          .footerwrap { animation:settle linear both; animation-timeline:view(); animation-range:entry 0% entry 100%; }
+      }
+    }
+    body { overflow-x:clip; }
+  </style>
+</head>
+<body>
+    <nav class="topbar" aria-label="Main navigation">
+      <div class="wrap">
+      <a class="brand" href="../index.html"><img src="../icon.png" alt="" width="32" height="32">Catstrolith</a>
+      </div>
+    </nav>
+
+    <header class="wrap2">
+        <div class="hero">
+            <h1 class="titlepp">Terms of Use</h1>
+        </div>
+        <div class="terms">
+            <p class="updated">Last updated: December 22, 2026</p>
+            <p>By downloading or using Catstrolith Launcher, you agree to these terms. If you don't agree, please don't use it. Catstrolith is an independent project. It is not an official Minecraft product, and is not approved by or associated with Mojang or Microsoft.</p>
+
+            <h2>Using the launcher</h2>
+            <p>You need your own Microsoft account and a legitimate copy of Minecraft. Your use of the game is still covered by the Minecraft EULA, the Minecraft Usage Guidelines and the Microsoft Services Agreement. Don't use Catstrolith to get around game ownership checks, access accounts that aren't yours, or break the law.</p>
+            <p>The launcher stores account and instance data on your computer, in the catstrolith-data folder. Keep that folder private, don't share it, and back up anything you care about.</p>
+
+            <h2>Content and code</h2>
+            <p>Mods, modpacks and other downloads belong to their creators and have their own terms. I don't check or guarantee them, so install them at your own risk.</p>
+            <p>The source code is covered by the PolyForm NonCommercial 1.0.0 License. That license doesn't cover the Catstrolith name, logo or artwork. My original artwork is licensed under All Rights Reserved.</p>
+
+            <h2>No warranty</h2>
+            <p>Catstrolith is beta software, provided "as is", without warranties. It may have bugs, stop working or change at any time. As far as the law allows, I'm not responsible for lost worlds, lost data, account problems or other damage from using the launcher.</p>
+
+            <h2>Changes and contact</h2>
+            <p>I may update these terms. The date above shows the latest version, and continuing to use the launcher means you accept it. Questions can go to <a href="mailto:contact@kattosaur.us">contact@kattosaur.us</a>.</p>
+        </div>
+    </header>
+
+   <header class="wrap">
+        <div class="hero">
+            <h1 class="titlepp">Privacy Policy</h1>
+        </div>
+        <p>I don't like when launchers or clients collect user data, either for advertising or other purposes. So one of my goals with this launcher is to never collect user data. And that goes in effect. No user data is collected or saved on our servers.</p>
+        <p>The data collected by the services allowing the launcher to work, like Microsoft's authentication service, is handled in accordance with their privacy policies.</p>
+  </header>
+
+  <footer>
+    <div class="footerwrap">
+        <span>©2026 Kattosaurus · <a href="https://github.com/kattosaurus/catstrolith" target="_blank" rel="noopener noreferrer">Source code</a> · <a href="https://catstrolith.kattosaur.us/privacy-policy" target="_blank" rel="noopener noreferrer">Privacy Policy</a> · Made with love in 🇲🇽</span>
+        <p>Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.</p>
+    </div>
+  </footer>
+  <script>
+    // Eases mouse-wheel scrolling; touch, keyboard and the scrollbar stay native
+    (() => {
+      if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      let target = 0, current = 0, frame = 0, last = 0;
+      const stop = () => { cancelAnimationFrame(frame); frame = 0; };
+      const step = (now) => {
+        const dt = Math.min(now - last, 50);
+        last = now;
+        current += (target - current) * (1 - Math.exp(-dt / 140));
+        const done = Math.abs(target - current) < 0.5;
+        scrollTo({ top: done ? target : current, behavior: 'instant' });
+        frame = done ? 0 : requestAnimationFrame(step);
+      };
+      addEventListener('wheel', (e) => {
+        if (e.ctrlKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+        e.preventDefault();
+        if (!frame) target = current = scrollY;
+        const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? innerHeight : 1;
+        const max = document.documentElement.scrollHeight - innerHeight;
+        target = Math.max(0, Math.min(max, target + e.deltaY * unit));
+        if (!frame) { last = performance.now(); frame = requestAnimationFrame(step); }
+      }, { passive: false });
+      addEventListener('keydown', stop);
+      addEventListener('pointerdown', stop);
+    })();
+  </script>
+  <script>
+    // Slow glow: 100% -> 130% -> 90% -> random between 60% and 140%
+    (() => {
+      if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      const banner = document.querySelector('.banner');
+      if (!banner) return; // this page has no banner
+      const DURATION = 2500; // ms per change
+      const intro = [130, 90];
+      banner.style.filter = 'brightness(100%)';
+      banner.style.transition = `filter ${DURATION}ms ease-in-out`;
+      const next = () => {
+        const level = intro.length ? intro.shift() : 60 + Math.random() * 80;
+        banner.style.filter = `brightness(${level}%)`;
+        setTimeout(next, DURATION);
+      };
+      setTimeout(next, 500);
+    })();
+  </script>
+  <script>
+    // The page drifts slightly towards the mouse
+    (() => {
+      if (matchMedia('(prefers-reduced-motion: reduce), (pointer: coarse)').matches) return;
+      const STRENGTH = 14; // px at the screen edges
+      const parts = document.querySelectorAll('body > header, body > main, .footerwrap');
+      let x = 0, y = 0;          // latest mouse position
+      let tx = 0, ty = 0;        // sampled target
+      let mx = 0, my = 0;        // middle step, rounds off direction changes
+      let cx = 0, cy = 0;        // what's on screen
+      let last = performance.now();
+      addEventListener('mousemove', (e) => {
+        x = (e.clientX / innerWidth - 0.5) * 2 * STRENGTH;
+        y = (e.clientY / innerHeight - 0.5) * 2 * STRENGTH;
+      });
+      document.documentElement.addEventListener('mouseleave', () => { x = y = 0; });
+      setInterval(() => { tx = x; ty = y; }, 750); // read the mouse position every 0.75s
+      const drift = (now) => {
+        const k = 1 - Math.exp(-Math.min(now - last, 50) / 600); // higher = floatier
+        last = now;
+        mx += (tx - mx) * k; my += (ty - my) * k;
+        cx += (mx - cx) * k; cy += (my - cy) * k;
+        parts.forEach((el) => { el.style.translate = `${cx.toFixed(2)}px ${cy.toFixed(2)}px`; });
+        requestAnimationFrame(drift);
+      };
+      requestAnimationFrame(drift);
+    })();
+  </script>
+</body>
+</html>
