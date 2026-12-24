@@ -1320,6 +1320,15 @@ fn sync_instance_file_after_exit(
     Ok(())
 }
 
+fn forge_install_version(minecraft_version: &str, forge_version: &str) -> String {
+    let prefix = format!("{minecraft_version}-");
+    if forge_version.starts_with(&prefix) {
+        forge_version.to_string()
+    } else {
+        format!("{prefix}{forge_version}")
+    }
+}
+
 
 
 async fn launch_with_refresh(
@@ -1429,6 +1438,11 @@ async fn launch_instance(
             } else {
                 let loader_version = if instance.loader_version == "latest" {
                     LoaderVersion::Latest
+                } else if instance.loader == "Forge" {
+                    LoaderVersion::Exact(forge_install_version(
+                        &instance.version,
+                        &instance.loader_version,
+                    ))
                 } else {
                     LoaderVersion::Exact(instance.loader_version.clone())
                 };
