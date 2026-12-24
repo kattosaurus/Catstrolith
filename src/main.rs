@@ -580,6 +580,23 @@ fn local_release() -> Option<DatedRelease> {
 }
 
 async fn find_latest_release(client: &reqwest::Client) -> Result<Option<DatedRelease>, String> {
+    if let Ok(response) = client
+        .get(format!("{UPDATE_BASE_URL}latest.txt"))
+        .send()
+        .await
+    {
+        if response.status().is_success() {
+            let text = response.text().await.unwrap_or_default();
+            let name = text
+                .lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty());
+            if let Some(release) = name.and_then(parse_release_file_name) {
+                return Ok(Some(release));
+            }
+        }
+    }
+
     let listing_response = client
         .get(UPDATE_BASE_URL)
         .send()
@@ -6141,6 +6158,21 @@ fn app_icon() -> Option<window::Icon> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_dated_releases_from_latest_txt_and_listings() {
+        let parsed = parse_release_file_name("Catstrolith-23.12.2026.exe").unwrap();
+        assert_eq!(parsed.date, chrono::NaiveDate::from_ymd_opt(2026, 12, 23).unwrap());
+        assert_eq!(parsed.file_name, "Catstrolith-23.12.2026.exe");
+        assert!(parse_release_file_name("Catstrolith-Installer.exe").is_none());
+        assert!(parse_release_file_name("Catstrolith.exe").is_none());
+        let listing = "<a href=\"Catstrolith-22.12.2026.exe\">x</a> <a href=\"Catstrolith-23.12.2026.exe\">y</a>";
+        let newest = releases_in_listing(listing)
+            .into_iter()
+            .max_by_key(|release| release.date)
+            .unwrap();
+        assert_eq!(newest.file_name, "Catstrolith-23.12.2026.exe");
+    }
 
     #[test]
     fn parses_java_versions() {
