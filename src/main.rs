@@ -1685,6 +1685,159 @@ fn best_candidate<'a>(candidates: &'a [JavaCandidate], mut predicate: impl FnMut
 
 
 
+fn minecraft_runtime_platform() -> Result<&'static str, String> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "aarch64") => Ok("windows-arm64"),
+        ("windows", _) => Ok("windows-x64"),
+        ("linux", "x86") => Ok("linux-i386"),
+        ("linux", _) => Ok("linux"),
+        ("macos", "aarch64") => Ok("mac-os-arm64"),
+        ("macos", _) => Ok("mac-os"),
+        (os, arch) => Err(format!("Automatic Java installation is not supported on {os}-{arch}.")),
+    }
+}
+
+fn install_mojang_runtime_raw(component: &str, minecraft_dir: &Path) -> Result<PathBuf, String> {
+    const JVM_MANIFEST_URL: &str = "https://launchermeta.mojang.com/v1/products/java-runtime/2ec0cc96c44e5a76b9c8b7c39df7210883d12871/all.json";
+
+    let platform = minecraft_runtime_platform()?;
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(120))
+        .build()
+        .map_err(|error| error.to_string())?;
+    let runtime_list: serde_json::Value = client
+        .get(JVM_MANIFEST_URL)
+        .send()
+        .and_then(reqwest::blocking::Response::error_for_status)
+        .map_err(|error| format!("Could not fetch Mojang's Java runtime list: {error}"))?
+        .json()
+        .map_err(|error| format!("Mojang returned invalid Java runtime data: {error}"))?;
+    let runtime_manifest_url = runtime_list[platform][component][0]["manifest"]["url"]
+        .as_str()
+        .ok_or_else(|| format!("Mojang does not list {component} for {platform}."))?;
+    let runtime_manifest: serde_json::Value = client
+        .get(runtime_manifest_url)
+        .send()
+        .and_then(reqwest::blocking::Response::error_for_status)
+        .map_err(|error| format!("Could not fetch the {component} file list: {error}"))?
+        .json()
+        .map_err(|error| format!("Mojang returned an invalid {component} file list: {error}"))?;
+    let files = runtime_manifest["files"]
+        .as_object()
+        .ok_or_else(|| format!("The {component} file list is missing its files."))?;
+    let runtime_dir = minecraft_dir
+        .join("runtime")
+        .join(component)
+        .join(platform)
+        .join(component);
+    let mut installed_files = 0usize;
+
+    for (relative, metadata) in files {
+        let relative_path = Path::new(relative);
+        if relative_path.is_absolute()
+            || relative_path
+                .components()
+                .any(|part| !matches!(part, std::path::Component::Normal(_)))
+        {
+            return Err(format!("Mojang listed an unsafe runtime path: {relative}"));
+        }
+        let destination = runtime_dir.join(relative_path);
+        match metadata["type"].as_str().unwrap_or("") {
+            "directory" => {
+                std::fs::create_dir_all(&destination).map_err(|error| error.to_string())?;
+            }
+            "file" => {
+                let raw = &metadata["downloads"]["raw"];
+                let url = raw["url"]
+                    .as_str()
+                    .ok_or_else(|| format!("Mojang did not provide a raw download for {relative}."))?;
+                let expected_sha1 = raw["sha1"]
+                    .as_str()
+                    .ok_or_else(|| format!("Mojang did not provide a checksum for {relative}."))?;
+                if destination.is_file()
+                    && std::fs::read(&destination)
+                        .ok()
+                        .is_some_and(|bytes| sha1_matches(&bytes, expected_sha1))
+                {
+                    continue;
+                }
+
+                let bytes = client
+                    .get(url)
+                    .send()
+                    .and_then(reqwest::blocking::Response::error_for_status)
+                    .map_err(|error| format!("Could not download Java runtime file {relative}: {error}"))?
+                    .bytes()
+                    .map_err(|error| format!("Could not read Java runtime file {relative}: {error}"))?;
+                if !sha1_matches(&bytes, expected_sha1) {
+                    return Err(format!("Checksum verification failed for Java runtime file {relative}."));
+                }
+                let parent = destination
+                    .parent()
+                    .ok_or_else(|| format!("Invalid Java runtime path: {relative}"))?;
+                std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+                let temporary = destination.with_file_name(format!(
+                    ".{}.catstrolith-download",
+                    destination.file_name().unwrap_or_default().to_string_lossy()
+                ));
+                std::fs::write(&temporary, &bytes).map_err(|error| error.to_string())?;
+                if destination.exists() {
+                    std::fs::remove_file(&destination).map_err(|error| error.to_string())?;
+                }
+                std::fs::rename(&temporary, &destination).map_err(|error| error.to_string())?;
+                installed_files += 1;
+                if installed_files % 50 == 0 {
+                    append_console_log(&format!(
+                        "Downloaded {installed_files} files for Java runtime {component}."
+                    ));
+                }
+
+                #[cfg(unix)]
+                if metadata["executable"].as_bool() == Some(true) {
+                    use std::os::unix::fs::PermissionsExt;
+                    let mut permissions = std::fs::metadata(&destination)
+                        .map_err(|error| error.to_string())?
+                        .permissions();
+                    permissions.set_mode(0o755);
+                    std::fs::set_permissions(&destination, permissions)
+                        .map_err(|error| error.to_string())?;
+                }
+            }
+            "link" => {
+                #[cfg(unix)]
+                {
+                    let target = metadata["target"].as_str().ok_or_else(|| {
+                        format!("Mojang did not provide a target for Java runtime link {relative}.")
+                    })?;
+                    let parent = destination
+                        .parent()
+                        .ok_or_else(|| format!("Invalid Java runtime path: {relative}"))?;
+                    std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+                    let _ = std::fs::remove_file(&destination);
+                    std::os::unix::fs::symlink(target, &destination)
+                        .map_err(|error| error.to_string())?;
+                }
+                #[cfg(not(unix))]
+                return Err(format!("Java runtime links are not supported on this platform: {relative}"));
+            }
+            kind => return Err(format!("Unknown Java runtime file type {kind:?} for {relative}.")),
+        }
+    }
+
+    mc_launcher_core::runtime::get_executable_path(component, minecraft_dir)
+        .ok_or_else(|| format!("Mojang's {component} download did not contain java.exe."))
+}
+
+fn sha1_matches(bytes: &[u8], expected: &str) -> bool {
+    let digest = ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, bytes);
+    let actual = digest
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    actual.eq_ignore_ascii_case(expected)
+}
+
 fn select_java_for_version(
     version: &mc_launcher_core::core::version::VersionJson,
     minecraft_dir: &Path,
@@ -1722,29 +1875,19 @@ fn select_java_for_version(
         append_console_log(&format!(
             "Java {required} ({component}) is missing; downloading the official Minecraft runtime..."
         ));
-        match mc_launcher_core::runtime::install_jvm_runtime(
-            component,
-            minecraft_dir,
-            &mc_launcher_core::types::CallbackDict::default(),
-        ) {
-            Ok(()) => {
-                if let Some(path) =
-                    mc_launcher_core::runtime::get_executable_path(component, minecraft_dir)
-                {
-                    if let Some((major, _)) = java_version_of(&path) {
-                        append_console_log(&format!(
-                            "Installed Minecraft runtime {component} (Java {major})."
-                        ));
-                        return Ok((path, major, format!("Minecraft runtime {component}")));
-                    }
+        match install_mojang_runtime_raw(component, minecraft_dir) {
+            Ok(path) => {
+                if let Some((major, _)) = java_version_of(&path) {
+                    append_console_log(&format!(
+                        "Installed Minecraft runtime {component} (Java {major})."
+                    ));
+                    return Ok((path, major, format!("Minecraft runtime {component}")));
                 }
-                append_console_log(&format!(
-                    "The downloaded {component} runtime could not be verified."
-                ));
+                append_console_log(&format!("The downloaded {component} runtime could not be verified."));
             }
-            Err(error) => append_console_log(&format!(
-                "Could not download Minecraft runtime {component}: {error}"
-            )),
+            Err(error) => {
+                append_console_log(&format!("Could not download Minecraft runtime {component}: {error}"));
+            }
         }
     }
 
