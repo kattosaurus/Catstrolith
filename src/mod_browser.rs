@@ -67,52 +67,14 @@ fn modrinth_version_matches(version: &Value, game_version: &str, loader: &str) -
         .is_some_and(|loaders| loaders.iter().any(|value| value.as_str() == Some(loader)))
 }
 
-fn api_key() -> Option<String> {
-    if let Ok(key) = std::env::var("CURSEFORGE_API_KEY") {
-        let key = key
-            .trim()
-            .trim_matches(|character| character == '"' || character == '\'')
-            .trim();
-        if !key.is_empty() {
-            return Some(key.to_owned());
-        }
-    }
+const CURSEFORGE_PROXY: &str = "https://catstrolith.kattosaur.us/api/curseforge";
 
-    let mut candidates = Vec::new();
-    if let Ok(current_dir) = std::env::current_dir() {
-        candidates.extend(
-            current_dir
-                .ancestors()
-                .take(4)
-                .map(|path| path.join(".env")),
-        );
-    }
-    if let Ok(executable) = std::env::current_exe() {
-        if let Some(parent) = executable.parent() {
-            candidates.extend(parent.ancestors().take(4).map(|path| path.join(".env")));
-        }
-    }
-
-    for path in candidates {
-        let Ok(contents) = std::fs::read_to_string(path) else {
-            continue;
-        };
-        for line in contents.lines() {
-            let Some((name, value)) = line.trim().split_once('=') else {
-                continue;
-            };
-            if name.trim() == "CURSEFORGE_API_KEY" {
-                let key = value
-                    .trim()
-                    .trim_matches(|character| character == '"' || character == '\'')
-                    .trim();
-                if !key.is_empty() {
-                    return Some(key.to_owned());
-                }
-            }
-        }
-    }
-    None
+fn curseforge_proxy() -> String {
+    std::env::var("CATSTROLITH_CURSEFORGE_PROXY")
+        .ok()
+        .map(|value| value.trim().trim_end_matches('/').to_owned())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| CURSEFORGE_PROXY.to_owned())
 }
 
 async fn search_modrinth(
@@ -176,14 +138,12 @@ async fn search_modrinth(
 
 async fn search_curseforge(
     client: &reqwest::Client,
-    key: &str,
     query: &str,
     game_version: &str,
     loader: &str,
 ) -> Result<Vec<Project>, String> {
     let mut request = client
-        .get("https://api.curseforge.com/v1/mods/search")
-        .header("x-api-key", key)
+        .get(format!("{}/v1/mods/search", curseforge_proxy()))
         .query(&[
             ("gameId", "432"),
             ("classId", "6"),
@@ -204,7 +164,13 @@ async fn search_curseforge(
         .await
         .map_err(|error| format!("CurseForge search failed: {error}"))?
         .error_for_status()
-        .map_err(|error| format!("CurseForge search failed: {error}"))?
+        .map_err(|error| {
+            if error.status() == Some(reqwest::StatusCode::TOO_MANY_REQUESTS) {
+                "CurseForge is busy right now; please try again in a moment.".into()
+            } else {
+                format!("CurseForge search failed: {error}")
+            }
+        })?
         .json::<Value>()
         .await
         .map_err(|error| format!("CurseForge returned invalid search data: {error}"))?;
@@ -248,17 +214,9 @@ pub async fn search(query: String, game_version: String, loader: String) -> (Vec
         Err(error) => return (Vec::new(), format!("Could not start mod search: {error}")),
     };
 
-    let curseforge_key = api_key();
     let (modrinth, curseforge) = iced::futures::future::join(
         search_modrinth(&client, &query, &game_version, &loader),
-        async {
-            match curseforge_key {
-                Some(key) => {
-                    search_curseforge(&client, &key, &query, &game_version, &loader).await
-                }
-                None => Err("CurseForge is unavailable: CURSEFORGE_API_KEY was not found in the environment or .env file.".into()),
-            }
-        },
+        search_curseforge(&client, &query, &game_version, &loader),
     )
     .await;
 
@@ -374,7 +332,6 @@ async fn modrinth_dependencies(
 
 async fn curseforge_dependencies(
     client: &reqwest::Client,
-    key: &str,
     dependency_list: Option<&Vec<Value>>,
 ) -> Vec<Project> {
     let ids = dependency_list
@@ -387,9 +344,7 @@ async fn curseforge_dependencies(
     let mut projects = Vec::new();
     for id in ids {
         let Ok(response) = response_json(
-            client
-                .get(format!("https://api.curseforge.com/v1/mods/{id}"))
-                .header("x-api-key", key),
+            client.get(format!("{}/v1/mods/{id}", curseforge_proxy())),
             "CurseForge",
         )
         .await
@@ -439,7 +394,7 @@ pub async fn install(
         .build()
         .map_err(|error| error.to_string())?;
 
-    let (download_url, file_name, download_key, dependencies) = match project.source {
+    let (download_url, file_name, dependencies) = match project.source {
         Source::Modrinth => {
             let loader_tag = modrinth_loader(&loader)
                 .ok_or_else(|| format!("Unsupported mod loader: {loader}"))?;
@@ -499,20 +454,16 @@ pub async fn install(
                     .as_str()
                     .ok_or_else(|| "Modrinth did not provide a file name.".to_owned())?
                     .to_owned(),
-                None,
                 dependencies,
             )
         }
         Source::CurseForge => {
-            let key = api_key().ok_or_else(|| {
-                "CurseForge is unavailable: CURSEFORGE_API_KEY was not found in the environment or .env file.".to_owned()
-            })?;
             let mut request = client
                 .get(format!(
-                    "https://api.curseforge.com/v1/mods/{}/files",
+                    "{}/v1/mods/{}/files",
+                    curseforge_proxy(),
                     project.id
                 ))
-                .header("x-api-key", &key)
                 .query(&[
                     ("gameVersion", game_version.as_str()),
                     ("pageSize", "50"),
@@ -544,7 +495,7 @@ pub async fn install(
                     "No compatible CurseForge file was found for this instance.".to_owned()
                 })?;
             let dependencies =
-                curseforge_dependencies(&client, &key, file["dependencies"].as_array()).await;
+                curseforge_dependencies(&client, file["dependencies"].as_array()).await;
             (
                 file["downloadUrl"]
                     .as_str()
@@ -558,7 +509,6 @@ pub async fn install(
                     .as_str()
                     .ok_or_else(|| "CurseForge did not provide a file name.".to_owned())?
                     .to_owned(),
-                Some(key),
                 dependencies,
             )
         }
@@ -568,16 +518,8 @@ pub async fn install(
     if url.scheme() != "https" {
         return Err("The provider returned an insecure download URL.".into());
     }
-    let mut request = client.get(url.clone());
-    if let Some(key) = download_key.as_deref() {
-        if url
-            .host_str()
-            .is_some_and(|host| host == "edge.forgecdn.net")
-        {
-            request = request.header("x-api-key", key);
-        }
-    }
-    let bytes = request
+    let bytes = client
+        .get(url.clone())
         .send()
         .await
         .map_err(|error| format!("Could not download {}: {error}", project.title))?
@@ -622,5 +564,22 @@ fn safe_jar_file_name(file_name: &str) -> String {
         safe
     } else {
         format!("{safe}.jar")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn proxy_endpoint_uses_server() {
+        assert_eq!(
+            CURSEFORGE_PROXY,
+            "https://catstrolith.kattosaur.us/api/curseforge"
+        );
+        if std::env::var_os("CATSTROLITH_CURSEFORGE_PROXY").is_none() {
+            assert_eq!(curseforge_proxy(), CURSEFORGE_PROXY);
+        }
+        assert!(CURSEFORGE_PROXY.starts_with("https://"));
     }
 }

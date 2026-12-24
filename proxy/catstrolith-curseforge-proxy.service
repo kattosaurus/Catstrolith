@@ -1,0 +1,22 @@
+[Unit]
+Description=Catstrolith CurseForge API proxy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/kattosaurus/catstrolith-proxy
+Environment=CATSTROLITH_PROXY_HOST=127.0.0.1
+Environment=CATSTROLITH_PROXY_PORT=8790
+Environment=CATSTROLITH_PROXY_PUBLIC=https://catstrolith.kattosaur.us/api/curseforge
+ExecStart=/usr/bin/python3 -u /home/kattosaurus/catstrolith-proxy/curseforge_proxy.py
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/kattosaurus/catstrolith-proxy
+
+[Install]
+WantedBy=default.target

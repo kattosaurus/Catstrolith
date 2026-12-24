@@ -3,6 +3,7 @@
 *.pdb
 .env
 .env.*
+proxy/curseforge.env
 !.env.example
 .idea/
 .vscode/
