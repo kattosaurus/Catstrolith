@@ -2,10 +2,15 @@ use std::path::PathBuf;
 
 fn main() {
     println!("cargo:rerun-if-changed=assets/icon.png");
+    println!("cargo:rerun-if-env-changed=CATSTROLITH_RELEASE_DATE");
 
-    let now = chrono::Utc::now();
-    let dmy_date = now.format("%d.%m.%Y").to_string();
-    let iso_date = now.format("%Y-%m-%d").to_string();
+    let build_date = match std::env::var("CATSTROLITH_RELEASE_DATE") {
+        Ok(value) => chrono::NaiveDate::parse_from_str(&value, "%d.%m.%Y")
+            .expect("CATSTROLITH_RELEASE_DATE must use DD.MM.YYYY"),
+        Err(_) => chrono::Utc::now().date_naive(),
+    };
+    let dmy_date = build_date.format("%d.%m.%Y").to_string();
+    let iso_date = build_date.format("%Y-%m-%d").to_string();
 
     println!("cargo:rustc-env=CATSTROLITH_BUILD_DATE={dmy_date}");
     println!("cargo:rustc-env=CATSTROLITH_BUILD_DATE_ISO={iso_date}");
