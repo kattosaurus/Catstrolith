@@ -291,7 +291,7 @@ impl App {
                         checkbox(self.settings.install_java_if_missing).on_toggle(Message::Java)),
                     option("Open console on launch", "Show the launcher log window on start.",
                         checkbox(self.settings.open_console_on_launch).on_toggle(Message::Console)),
-                    option("Synchronize servers", "Share the server list between instances.",
+                    option("Synchronize settings", "Share the server list and game options between instances.",
                         checkbox(self.settings.synchronize_servers).on_toggle(Message::Sync)),
                 ]
                 .spacing(8);

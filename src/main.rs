@@ -1259,12 +1259,16 @@ fn convert_instance_icon(source: &PathBuf, destination: &PathBuf) -> Result<Path
     Ok(destination.clone())
 }
 
-fn sync_servers_before_launch(game_dir: &PathBuf, enabled: bool) -> Result<(), String> {
+fn sync_instance_file_before_launch(
+    game_dir: &PathBuf,
+    file_name: &str,
+    enabled: bool,
+) -> Result<(), String> {
     if !enabled {
         return Ok(());
     }
-    let shared = data_dir().join("servers.dat");
-    let local = game_dir.join("servers.dat");
+    let shared = data_dir().join(file_name);
+    let local = game_dir.join(file_name);
     if shared.is_file() {
         if shared != local {
             std::fs::copy(shared, local).map_err(|error| error.to_string())?;
@@ -1276,10 +1280,7 @@ fn sync_servers_before_launch(game_dir: &PathBuf, enabled: bool) -> Result<(), S
         let instances_dir = instances_dir();
         if instances_dir.is_dir() {
             for entry in std::fs::read_dir(instances_dir).map_err(|error| error.to_string())? {
-                let source = entry
-                    .map_err(|error| error.to_string())?
-                    .path()
-                    .join("servers.dat");
+                let source = entry.map_err(|error| error.to_string())?.path().join(file_name);
                 if source.is_file() {
                     std::fs::copy(&source, &shared).map_err(|error| error.to_string())?;
                     std::fs::copy(&shared, &local).map_err(|error| error.to_string())?;
@@ -1291,24 +1292,28 @@ fn sync_servers_before_launch(game_dir: &PathBuf, enabled: bool) -> Result<(), S
     Ok(())
 }
 
-fn sync_servers_after_exit(game_dir: &PathBuf, enabled: bool) -> Result<(), String> {
+fn sync_instance_file_after_exit(
+    game_dir: &PathBuf,
+    file_name: &str,
+    enabled: bool,
+) -> Result<(), String> {
     if !enabled {
         return Ok(());
     }
-    let local = game_dir.join("servers.dat");
+    let local = game_dir.join(file_name);
     if !local.is_file() {
         return Ok(());
     }
 
     let instances_dir = instances_dir();
     std::fs::create_dir_all(&instances_dir).map_err(|error| error.to_string())?;
-    let shared = data_dir().join("servers.dat");
+    let shared = data_dir().join(file_name);
     std::fs::copy(&local, &shared).map_err(|error| error.to_string())?;
     for entry in std::fs::read_dir(&instances_dir).map_err(|error| error.to_string())? {
         let entry = entry.map_err(|error| error.to_string())?;
         let target = entry.path();
         if target.is_dir() && target != game_dir.as_path() {
-            std::fs::copy(&shared, target.join("servers.dat"))
+            std::fs::copy(&shared, target.join(file_name))
                 .map_err(|error| error.to_string())?;
         }
     }
@@ -1399,7 +1404,8 @@ async fn launch_instance(
         let minecraft_dir = data_dir().join("minecraft");
         let game_dir = app_instance_dir(&instance.name);
         std::fs::create_dir_all(&game_dir).map_err(|e| e.to_string())?;
-        sync_servers_before_launch(&game_dir, settings.synchronize_servers)?;
+        sync_instance_file_before_launch(&game_dir, "servers.dat", settings.synchronize_servers)?;
+        sync_instance_file_before_launch(&game_dir, "options.txt", settings.synchronize_servers)?;
         if instance.loader == "Forge" || instance.loader == "NeoForge" {
             ensure_forge_launcher_profile(&minecraft_dir)?;
             restore_loader_installers(&minecraft_dir);
@@ -1506,13 +1512,25 @@ async fn launch_instance(
         let sync_game_dir = game_dir.clone();
         std::thread::spawn(move || {
             let status = child.wait().ok();
-            let sync_result = sync_servers_after_exit(&sync_game_dir, settings.synchronize_servers);
+            let servers_sync_result = sync_instance_file_after_exit(
+                &sync_game_dir,
+                "servers.dat",
+                settings.synchronize_servers,
+            );
+            let options_sync_result = sync_instance_file_after_exit(
+                &sync_game_dir,
+                "options.txt",
+                settings.synchronize_servers,
+            );
             let exit_line = format!("\nMinecraft exited: {status:?}");
             append_log_line(&log_path, &exit_line);
             if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(log_path) {
                 use std::io::Write;
-                if let Err(error) = sync_result {
+                if let Err(error) = servers_sync_result {
                     let _ = writeln!(file, "Could not sync servers.dat: {error}");
+                }
+                if let Err(error) = options_sync_result {
+                    let _ = writeln!(file, "Could not sync options.txt: {error}");
                 }
             }
             MINECRAFT_EXITED.store(true, Ordering::SeqCst);
@@ -4846,8 +4864,8 @@ impl App {
                 container(
                     row![
                         column![
-                            text("Synchronize servers across instances").size(15).font(semibold()),
-                            text("Share the multiplayer server list between Minecraft instances.")
+                            text("Synchronize settings across instances").size(15).font(semibold()),
+                            text("Share the multiplayer server list and game options between Minecraft instances.")
                                 .size(12)
                                 .style(faded(0.65)),
                         ]

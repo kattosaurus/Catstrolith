@@ -43,6 +43,7 @@ const SKIP_ENTRIES: &[&str] = &[
     "mmc-pack.json",
     "instance.cfg",
     "modrinth.index.json",
+    "profile.json",
     "modpack.json",
     "launcher_profiles.json",
     "launcher_profiles_microsoft_store.json",
@@ -153,7 +154,7 @@ fn scan(root: &Path, known_versions: &[String]) -> (String, Vec<Discovered>, Vec
         } else if dir.join("instance.cfg").is_file() || dir.join("mmc-pack.json").is_file() {
             counts[1] += 1;
             parse_prism(dir, root, known_versions)
-        } else if dir.join("modrinth.index.json").is_file() {
+        } else if dir.join("modrinth.index.json").is_file() || dir.join("profile.json").is_file() {
             counts[2] += 1;
             parse_modrinth(dir, root, known_versions)
         } else if dir.join("minecraftinstance.json").is_file() {
@@ -216,7 +217,7 @@ fn launcher_label(dir: &Path) -> String {
         "ATLauncher".into()
     } else if dir.join("instance.cfg").is_file() || dir.join("mmc-pack.json").is_file() {
         "Prism Launcher / MultiMC".into()
-    } else if dir.join("modrinth.index.json").is_file() {
+    } else if dir.join("modrinth.index.json").is_file() || dir.join("profile.json").is_file() {
         "Modrinth App".into()
     } else if dir.join("minecraftinstance.json").is_file() {
         "CurseForge".into()
@@ -236,7 +237,7 @@ fn parse_single_instance(
         parse_atlauncher(dir, root, known_versions)
     } else if dir.join("instance.cfg").is_file() || dir.join("mmc-pack.json").is_file() {
         parse_prism(dir, root, known_versions)
-    } else if dir.join("modrinth.index.json").is_file() {
+    } else if dir.join("modrinth.index.json").is_file() || dir.join("profile.json").is_file() {
         parse_modrinth(dir, root, known_versions)
     } else if dir.join("minecraftinstance.json").is_file() {
         parse_curseforge(dir, root, known_versions)
@@ -554,6 +555,9 @@ fn parse_prism(dir: &Path, root: &Path, known_versions: &[String]) -> Result<Opt
 }
 
 fn parse_modrinth(dir: &Path, _root: &Path, known_versions: &[String]) -> Result<Option<Discovered>, String> {
+    if dir.join("profile.json").is_file() {
+        return parse_modrinth_profile(dir, known_versions);
+    }
     let json = read_json(&dir.join("modrinth.index.json"))?;
     let version = json
         .get("gameVersion")
@@ -590,6 +594,62 @@ fn parse_modrinth(dir: &Path, _root: &Path, known_versions: &[String]) -> Result
     }
     let name = json
         .get("name")
+        .and_then(Value::as_str)
+        .map(sanitize_name)
+        .unwrap_or_else(|| sanitize_name(&dir_name(dir)));
+    let (game_dir, extra_dir) = game_dirs(dir);
+    Ok(Some(Discovered {
+        name,
+        version,
+        loader,
+        loader_version,
+        game_dir,
+        extra_dir,
+        icon: find_icon(dir, None, None),
+    }))
+}
+
+fn parse_modrinth_profile(dir: &Path, known_versions: &[String]) -> Result<Option<Discovered>, String> {
+    let json = read_json(&dir.join("profile.json"))?;
+    let version = json
+        .get("game_version")
+        .or_else(|| json.get("gameVersion"))
+        .and_then(Value::as_str)
+        .and_then(|value| normalize_version(value, known_versions));
+    let Some(version) = version else {
+        return Ok(None);
+    };
+
+    let loader_raw = json
+        .get("loader")
+        .and_then(|value| {
+            value
+                .as_str()
+                .or_else(|| value.get("type").and_then(Value::as_str))
+        })
+        .unwrap_or("");
+    let loader_version_raw = json
+        .get("loader_version")
+        .or_else(|| json.get("loaderVersion"))
+        .or_else(|| json.get("loader").and_then(|loader| loader.get("version")))
+        .and_then(Value::as_str)
+        .unwrap_or("latest");
+    let (loader, parsed_loader_version) = if loader_raw.is_empty() {
+        ("Vanilla".to_string(), "latest".to_string())
+    } else {
+        normalize_loader(&format!("{loader_raw} {loader_version_raw}"))
+    };
+    let loader_version = if loader == "Vanilla" {
+        "latest".into()
+    } else if parsed_loader_version == "latest" {
+        loader_version_raw.to_string()
+    } else {
+        parsed_loader_version
+    };
+
+    let name = json
+        .pointer("/metadata/name")
+        .or_else(|| json.get("name"))
         .and_then(Value::as_str)
         .map(sanitize_name)
         .unwrap_or_else(|| sanitize_name(&dir_name(dir)));
