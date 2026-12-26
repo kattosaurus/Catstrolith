@@ -5,7 +5,7 @@
   <p>
     <a href="https://catstrolith.kattosaur.us">Website</a>
     &nbsp;·&nbsp;
-    <a href="https://catstrolith.kattosaur.us/legal">Terms of Use &amp; Privacy Policy</a>
+    <a href="https://catstrolith.kattosaur.us/terms">Terms of Use &amp; Privacy Policy</a>
   </p>
   <img
     src="https://raw.githubusercontent.com/kattosaurus/catstrolith/main/website/assets/banner.png"
