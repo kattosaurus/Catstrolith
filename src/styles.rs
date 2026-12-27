@@ -96,14 +96,13 @@ pub fn console_titlebar(radius: f32) -> impl Fn(&Theme) -> container::Style {
         background: Some(Background::Color(Color::from_rgba8(17, 19, 24, 1.0))),
         text_color: Some(Color::WHITE),
         border: Border {
-            color: white(0.07),
-            width: 1.0,
             radius: Radius {
                 top_left: radius,
                 top_right: radius,
                 bottom_right: 0.0,
                 bottom_left: 0.0,
             },
+            ..Border::default()
         },
         ..container::Style::default()
     }
@@ -116,7 +115,7 @@ pub fn console_button(_theme: &Theme, _status: button::Status) -> button::Style 
         border: Border {
             color: color!(0x4d4d4d),
             width: 1.0,
-            radius: 6.0.into(),
+            radius: 0.0.into(),
         },
         ..button::Style::default()
     }

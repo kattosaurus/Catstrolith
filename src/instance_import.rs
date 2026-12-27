@@ -114,6 +114,7 @@ pub fn import_from_folder(
                     version: item.version,
                     loader: item.loader,
                     loader_version: item.loader_version,
+                    imported: true,
                 });
             }
             Err(error) => report.skipped.push(format!(

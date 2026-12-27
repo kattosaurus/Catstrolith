@@ -10,3 +10,4 @@ proxy/curseforge.env
 *.swp
 .DS_Store
 Thumbs.db
+/tmp

@@ -21,10 +21,102 @@ pub struct SavedSkin {
     pub added_at: String,
     #[serde(default)]
     pub url: Option<String>,
+    #[serde(default)]
+    pub hash: Option<String>,
+    #[serde(default)]
+    pub custom_name: bool,
 }
 
 fn default_variant() -> String {
     "classic".into()
+}
+
+pub fn skin_pixels_hash(img: &::image::RgbaImage) -> String {
+    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    ctx.update(&img.width().to_le_bytes());
+    ctx.update(&img.height().to_le_bytes());
+    ctx.update(img.as_raw());
+    ctx.finish()
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+pub fn skin_bytes_hash(bytes: &[u8]) -> Option<String> {
+    let decoded = ::image::load_from_memory(bytes).ok()?.to_rgba8();
+    Some(skin_pixels_hash(&decoded))
+}
+
+pub fn next_default_skin_name(skins: &[SavedSkin]) -> String {
+    let mut n = 1usize;
+    loop {
+        let candidate = format!("Skin #{n}");
+        if !skins.iter().any(|s| s.name == candidate) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+pub fn is_default_skin_name(name: &str) -> bool {
+    name.strip_prefix("Skin #")
+        .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()))
+}
+
+pub fn deduplicate_skins(data: &mut AppearanceData) -> bool {
+    let mut changed = false;
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut kept: Vec<SavedSkin> = Vec::with_capacity(data.skins.len());
+    let dir = skins_dir();
+
+    for mut skin in data.skins.drain(..) {
+        if skin.hash.is_none() {
+            if let Ok(bytes) = std::fs::read(dir.join(&skin.file)) {
+                if let Some(hash) = skin_bytes_hash(&bytes) {
+                    skin.hash = Some(hash);
+                    changed = true;
+                }
+            }
+        }
+        if let Some(ref hash) = skin.hash {
+            if let Some(&kept_idx) = seen.get(hash) {
+                let target = &mut kept[kept_idx];
+                if !target.custom_name && skin.custom_name {
+                    target.name = skin.name.clone();
+                    target.custom_name = true;
+                }
+                if target.url.is_none() && skin.url.is_some() {
+                    target.url = skin.url.clone();
+                }
+                if data.active_skin_id.as_deref() == Some(skin.id.as_str()) {
+                    data.active_skin_id = Some(target.id.clone());
+                }
+                if skin.file != target.file {
+                    let _ = std::fs::remove_file(dir.join(&skin.file));
+                }
+                changed = true;
+                continue;
+            }
+            seen.insert(hash.clone(), kept.len());
+        }
+        kept.push(skin);
+    }
+
+    let mut default_idx = 1usize;
+    for skin in &mut kept {
+        if !skin.custom_name {
+            let expected = format!("Skin #{default_idx}");
+            if skin.name != expected {
+                skin.name = expected;
+                changed = true;
+            }
+            default_idx += 1;
+        }
+    }
+
+    data.skins = kept;
+    changed
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -57,7 +149,12 @@ pub fn skins_dir() -> PathBuf {
 }
 
 pub fn load_appearance() -> AppearanceData {
-    crate::load_json_value("appearance.json", AppearanceData::default())
+    let mut data: AppearanceData =
+        crate::load_json_value("appearance.json", AppearanceData::default());
+    if deduplicate_skins(&mut data) {
+        save_appearance(&data);
+    }
+    data
 }
 
 pub fn save_appearance(data: &AppearanceData) {
@@ -118,19 +215,19 @@ pub fn save_skin_bytes(
     url: Option<String>,
 ) -> Result<(SavedSkin, Vec<u8>), String> {
     let decoded = ::image::load_from_memory(bytes)
-        .map_err(|e| format!("Could not read skin image: {e}"))?
+        .map_err(|e| crate::langf("error.skin.read_failed", &[("error", &e.to_string())]))?
         .to_rgba8();
     let (w, h) = decoded.dimensions();
     if !((w == 64 && h == 64) || (w == 64 && h == 32)) {
-        return Err(format!(
-            "Minecraft skins must be 64x64 or 64x32 PNG files (got {w}x{h})."
-        ));
+        return Err(crate::langf("error.skin.dimensions_invalid", &[("width", &w.to_string()), ("height", &h.to_string())]));
     }
 
     let variant = variant_hint
         .map(|v| v.to_lowercase())
         .filter(|v| v == "classic" || v == "slim")
         .unwrap_or_else(|| detect_slim_variant(&decoded));
+
+    let hash = skin_pixels_hash(&decoded);
 
     let dir = skins_dir();
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -153,6 +250,8 @@ pub fn save_skin_bytes(
         variant,
         added_at: Utc::now().to_rfc3339(),
         url,
+        hash: Some(hash),
+        custom_name: false,
     };
     Ok((skin, png_bytes))
 }
@@ -163,8 +262,8 @@ pub fn load_skin_bytes(skin: &SavedSkin) -> Option<Vec<u8>> {
 
 pub fn pick_skin_file() -> Option<PathBuf> {
     rfd::FileDialog::new()
-        .set_title("Choose a Minecraft skin (64x64 PNG)")
-        .add_filter("PNG skin", &["png"])
+        .set_title(crate::lang("skin.picker.title"))
+        .add_filter(crate::lang("skin.picker.filter_name"), &["png"])
         .pick_file()
 }
 
@@ -181,7 +280,7 @@ pub async fn fetch_profile_skin(token: String) -> Result<ProfileSkinInfo, String
         .await
         .map_err(|e| e.to_string())?;
     if !response.status().is_success() {
-        return Err(format!("Could not load profile (HTTP {}).", response.status()));
+        return Err(crate::langf("error.account.profile_load_failed", &[("status", &response.status().to_string())]));
     }
     let body: serde_json::Value = response.json().await.map_err(|e| e.to_string())?;
     let current_name = body["name"].as_str().unwrap_or("").to_string();
@@ -233,10 +332,7 @@ pub async fn fetch_name_change_status(token: String) -> Result<NameChangeStatus,
         .await
         .map_err(|e| e.to_string())?;
     if !response.status().is_success() {
-        return Err(format!(
-            "Could not check name change status (HTTP {}).",
-            response.status()
-        ));
+        return Err(crate::langf("error.username.status_check_failed", &[("status", &response.status().to_string())]));
     }
     let body: serde_json::Value = response.json().await.map_err(|e| e.to_string())?;
     Ok(NameChangeStatus {
@@ -288,7 +384,7 @@ pub async fn upload_skin_to_mojang(
     if !response.status().is_success() {
         let status = response.status();
         let detail = response.text().await.unwrap_or_default();
-        return Err(format!("Could not upload skin (HTTP {status}): {detail}"));
+        return Err(crate::langf("error.skin.upload_failed", &[("status", &status.to_string()), ("detail", &detail)]));
     }
     Ok(())
 }
@@ -296,7 +392,7 @@ pub async fn upload_skin_to_mojang(
 pub async fn change_minecraft_name(token: String, new_name: String) -> Result<(), String> {
     let encoded = new_name.trim();
     if encoded.is_empty() {
-        return Err("Enter a username.".into());
+        return Err(crate::lang("error.username.required"));
     }
     let client = reqwest::Client::new();
     let response = client
@@ -310,10 +406,10 @@ pub async fn change_minecraft_name(token: String, new_name: String) -> Result<()
 
     match response.status().as_u16() {
         200..=299 => Ok(()),
-        400 => Err("That username is invalid (3–16 letters, numbers, or underscores).".into()),
-        403 => Err("That username is already taken or unavailable.".into()),
-        429 => Err("Too many requests. Please wait a moment and try again.".into()),
-        code => Err(format!("Could not change username (HTTP {code}).")),
+        400 => Err(crate::lang("error.username.invalid")),
+        403 => Err(crate::lang("error.username.unavailable")),
+        429 => Err(crate::lang("error.account.rate_limited")),
+        code => Err(crate::langf("error.username.change_failed", &[("status", &code.to_string())])),
     }
 }
 
