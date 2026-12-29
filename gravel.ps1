@@ -198,9 +198,11 @@ function Invoke-Deploy($config, [string]$releaseDate) {
 
     $target = $config.deployHost
     $remoteDirectory = $config.remoteDirectory
+    Write-Host "[1/4] Building $($config.binary)..."
     $releasePath = Invoke-Build $config $releaseDate
 
-    $sshOptions = @()
+    # Give up on an unreachable or dropped connection instead of waiting silently
+    $sshOptions = @('-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=15')
     $askPass = $null
     $previousEnv = @{}
     try {
@@ -221,7 +223,7 @@ function Invoke-Deploy($config, [string]$releaseDate) {
             $env:DISPLAY = 'localhost:0'
             $env:GRAVEL_ASKPASS_PW = [Net.NetworkCredential]::new('', $secure).Password
 
-            $sshOptions = @(
+            $sshOptions += @(
                 '-o', 'PubkeyAuthentication=no',
                 '-o', 'PreferredAuthentications=password,keyboard-interactive',
                 '-o', 'NumberOfPasswordPrompts=1',
@@ -229,16 +231,20 @@ function Invoke-Deploy($config, [string]$releaseDate) {
             )
         }
 
+        Write-Host "[2/4] Deploying to VPS: connecting to $target..."
         ssh @sshOptions $target "mkdir -p '$remoteDirectory'"
         if ($LASTEXITCODE -ne 0) {
             throw 'Could not create or access the remote release directory.'
         }
 
+        $size = '{0:N1} MB' -f ((Get-Item -LiteralPath $releasePath).Length / 1MB)
+        Write-Host "[3/4] Uploading $fileName ($size)..."
         scp @sshOptions -- $releasePath "${target}:$remoteDirectory/$fileName"
         if ($LASTEXITCODE -ne 0) {
             throw "Upload failed for $fileName."
         }
 
+        Write-Host '[4/4] Setting up: updating latest.txt...'
         ssh @sshOptions $target "cd '$remoteDirectory' && printf '%s\n' '$fileName' > latest.txt.tmp && mv latest.txt.tmp latest.txt"
         if ($LASTEXITCODE -ne 0) {
             throw 'The executable was uploaded, but latest.txt could not be updated.'

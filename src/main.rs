@@ -10,8 +10,8 @@ use iced::animation::{Animation, Easing};
 use iced::time::Instant;
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    Space, button, checkbox, column, container, float, image, mouse_area, opaque, pick_list, row,
-    scrollable, stack, svg, text, text_input, toggler,
+    Space, button, column, container, float, image, mouse_area, opaque, pick_list, row,
+    scrollable, stack, svg, text, text_input, toggler, tooltip,
 };
 use iced::{
     Bottom, Center, Color, ContentFit, Element, Fill, Left, Length, Padding, Radians, Right,
@@ -24,6 +24,7 @@ mod appearance;
 mod instance_import;
 mod mod_browser;
 mod modpack_import;
+mod recommended_mods;
 mod secure_store;
 mod styles;
 
@@ -240,6 +241,9 @@ struct App {
     loader_versions_for: Option<(String, String)>,
     loader_versions_loading: bool,
     loader_versions_error: Option<String>,
+    add_essential_mods: bool,
+    add_optional_mods: bool,
+    recommended_names: Option<(String, String, Vec<String>, Vec<String>)>,
     versions: Vec<String>,
     status: String,
     mod_search_query: String,
@@ -2503,6 +2507,9 @@ impl Default for App {
             loader_versions_for: None,
             loader_versions_loading: false,
             loader_versions_error: None,
+            add_essential_mods: true,
+            add_optional_mods: true,
+            recommended_names: None,
             versions: Vec::new(),
             status: accounts_error.unwrap_or_default(),
             mod_search_query: String::new(),
@@ -2633,13 +2640,16 @@ enum Message {
     AddOfflineAccount,
     SelectAccount(usize),
     CreateInstance,
-    CreateInstanceFinished(Instance),
+    CreateInstanceFinished(Instance, Vec<String>),
     OpenCreateInstance,
     CancelCreateInstance,
     DraftInstanceNameChanged(String),
     DraftVersionChanged(String),
     DraftLoaderChanged(String),
     DraftLoaderVersionChanged(String),
+    AddEssentialModsChanged(bool),
+    AddOptionalModsChanged(bool),
+    RecommendedModNamesLoaded(String, String, Vec<String>, Vec<String>),
     LoaderVersionsLoaded(String, String, Result<Vec<String>, String>),
     LaunchInstance(usize),
     ToggleInstanceMenu(usize, bool),
@@ -3166,6 +3176,19 @@ impl App {
         }
     }
 
+    fn load_recommended_names(loader: String, version: String) -> Task<Message> {
+        Task::perform(async move {
+            let Some(list) = recommended_mods::lookup(&loader, &version) else {
+                return (loader, version, Vec::new(), Vec::new());
+            };
+            let essential = recommended_mods::resolve_titles(list.essential).await;
+            let optional = recommended_mods::resolve_titles(list.optional).await;
+            (loader, version, essential, optional)
+        }, |(loader, version, essential, optional)| {
+            Message::RecommendedModNamesLoaded(loader, version, essential, optional)
+        })
+    }
+
     fn load_draft_loader_versions(&mut self) -> Task<Message> {
         let Some(minecraft_version) = self.selected_draft_minecraft_version() else {
             self.loader_versions_loading = false;
@@ -3265,6 +3288,7 @@ impl App {
             Message::Resized(id, size) => {
                 if self.main_window == Some(id) {
                     self.window_size = size;
+                    return window::is_maximized(id).map(Message::MaximizedChanged);
                 }
                 Task::none()
             }
@@ -3662,7 +3686,9 @@ impl App {
             Message::WindowOpened => {
                 #[cfg(windows)]
                 self.create_tray_icon();
-                Task::none()
+                self.main_window
+                    .map(|id| window::is_maximized(id).map(Message::MaximizedChanged))
+                    .unwrap_or_else(Task::none)
             }
             Message::WindowCloseRequested(id) if self.launch_popup == Some(id) => {
                 self.launch_popup = None;
@@ -4177,14 +4203,20 @@ impl App {
                 self.create_modal = true;
                 self.create_error.clear();
                 self.draft_instance_name.clear();
-                self.draft_instance_version = Some("latest".into());
+                self.draft_instance_version = Some(
+                    self.versions.first().cloned().unwrap_or_else(|| "latest".into()),
+                );
                 self.draft_loader = "Vanilla".into();
                 self.draft_loader_version = None;
                 self.available_loader_versions.clear();
                 self.loader_versions_for = None;
                 self.loader_versions_loading = false;
                 self.loader_versions_error = None;
-                Task::none()
+                self.add_essential_mods = true;
+                self.add_optional_mods = true;
+                self.recommended_names = None;
+                let version = self.selected_draft_minecraft_version().unwrap_or_else(|| "latest".into());
+                Self::load_recommended_names(self.draft_loader.clone(), version)
             }
             Message::CancelCreateInstance => {
                 self.create_modal = false;
@@ -4197,10 +4229,13 @@ impl App {
             }
             Message::DraftVersionChanged(version) => {
                 self.draft_instance_version = Some(version);
+                self.recommended_names = None;
+                let selected = self.selected_draft_minecraft_version().unwrap_or_else(|| "latest".into());
+                let names_task = Self::load_recommended_names(self.draft_loader.clone(), selected);
                 if self.draft_loader == "Vanilla" {
-                    Task::none()
+                    names_task
                 } else {
-                    self.load_draft_loader_versions()
+                    Task::batch([names_task, self.load_draft_loader_versions()])
                 }
             }
             Message::DraftLoaderChanged(loader) => {
@@ -4209,15 +4244,26 @@ impl App {
                 self.loader_versions_for = None;
                 self.loader_versions_loading = false;
                 self.loader_versions_error = None;
+                self.recommended_names = None;
+                let selected = self.selected_draft_minecraft_version().unwrap_or_else(|| "latest".into());
+                let names_task = Self::load_recommended_names(self.draft_loader.clone(), selected);
                 if self.draft_loader == "Vanilla" {
                     self.draft_loader_version = None;
-                    Task::none()
+                    names_task
                 } else {
-                    self.load_draft_loader_versions()
+                    Task::batch([names_task, self.load_draft_loader_versions()])
                 }
             }
             Message::DraftLoaderVersionChanged(version) => {
                 self.draft_loader_version = Some(version);
+                Task::none()
+            }
+            Message::AddEssentialModsChanged(enabled) => { self.add_essential_mods = enabled; Task::none() }
+            Message::AddOptionalModsChanged(enabled) => { self.add_optional_mods = enabled; Task::none() }
+            Message::RecommendedModNamesLoaded(loader, version, essential, optional) => {
+                if self.draft_loader == loader && self.selected_draft_minecraft_version().as_deref() == Some(version.as_str()) {
+                    self.recommended_names = Some((loader, version, essential, optional));
+                }
                 Task::none()
             }
             Message::LoaderVersionsLoaded(loader, minecraft_version, result) => {
@@ -4288,6 +4334,12 @@ impl App {
                             .unwrap_or_else(|| "latest".into()),
                         imported: false,
                     };
+                    let mod_list = recommended_mods::lookup(&instance.loader, &instance.version);
+                    let mod_urls = mod_list.as_ref().map(|list| {
+                        list.essential.iter().filter(|_| self.add_essential_mods)
+                            .chain(list.optional.iter().filter(|_| self.add_optional_mods))
+                            .cloned().collect::<Vec<_>>()
+                    }).unwrap_or_default();
                     self.create_modal = false;
                     self.create_error.clear();
                     let label = if instance.loader == "Vanilla" {
@@ -4312,10 +4364,14 @@ impl App {
                             .await;
                             set_op_progress(&progress, 70, 100, "Starting Install Process");
                             futures_timer::Delay::new(Duration::from_millis(120)).await;
+                            let skipped = if mod_urls.is_empty() { Vec::new() } else {
+                                set_op_progress(&progress, 78, 100, "Downloading Recommended Mods");
+                                recommended_mods::install_urls(mod_urls, instance.version.clone(), instance.loader.clone(), dir).await
+                            };
                             set_op_progress(&progress, 100, 100, "Starting Install Process");
-                            instance
+                            (instance, skipped)
                         },
-                        Message::CreateInstanceFinished,
+                        |(instance, skipped)| Message::CreateInstanceFinished(instance, skipped),
                     );
                     return Task::batch([open_popup, task]);
                 } else {
@@ -4323,7 +4379,7 @@ impl App {
                 }
                 Task::none()
             }
-            Message::CreateInstanceFinished(instance) => {
+            Message::CreateInstanceFinished(instance, skipped) => {
                 let created_loader = instance.loader.clone();
                 let mut card = CardAnim::settled();
                 card.presence = transition(420);
@@ -4340,6 +4396,10 @@ impl App {
                 }
                 save_json("instances.json", &self.instances);
                 self.status = langf("instance.status.created", &[("loader", &created_loader)]);
+                if !skipped.is_empty() {
+                    self.status.push_str(&format!(" Skipped: {}", skipped.join("; ")));
+                    for reason in &skipped { append_console_log(&format!("Recommended mod skipped: {reason}")); }
+                }
                 self.close_progress_popup()
             }
             Message::LaunchInstance(index) => {
@@ -6437,6 +6497,8 @@ impl App {
             } else {
                 "No"
             };
+            let java_label = if self.settings.install_java_if_missing { "Yes" } else { "No" };
+            let sync_label = if self.settings.synchronize_servers { "Yes" } else { "No" };
             let mut settings_page = column![
                 text(lang(title)).size(28).font(semibold()).style(faded(content_p)),
                 text(lang("settings.hint.overview"))
@@ -6518,7 +6580,8 @@ impl App {
                         ]
                         .spacing(4)
                         .width(Fill),
-                        checkbox(self.settings.install_java_if_missing)
+                        toggler(self.settings.install_java_if_missing)
+                            .label(java_label)
                             .on_toggle(Message::InstallJavaChanged),
                     ]
                     .spacing(16)
@@ -6537,7 +6600,7 @@ impl App {
                         ]
                         .spacing(4)
                         .width(Fill),
-                        checkbox(self.settings.open_console_on_launch)
+                        toggler(self.settings.open_console_on_launch)
                             .label(console_label)
                             .on_toggle(Message::OpenConsoleChanged),
                     ]
@@ -6557,7 +6620,8 @@ impl App {
                         ]
                         .spacing(4)
                         .width(Fill),
-                        checkbox(self.settings.synchronize_servers)
+                        toggler(self.settings.synchronize_servers)
+                            .label(sync_label)
                             .on_toggle(Message::SynchronizeServersChanged),
                     ]
                     .spacing(16)
@@ -7024,8 +7088,12 @@ impl App {
             ])
             .width(Fill)
             .height(Fill)
-            .style(|_| container::Style {
+            .style(move |_| container::Style {
                 background: Some(iced::Background::Color(Color::from_rgba8(17, 19, 24, 1.0))),
+                border: iced::Border {
+                    radius: radius.into(),
+                    ..iced::Border::default()
+                },
                 ..container::Style::default()
             }),
         )
@@ -7082,17 +7150,49 @@ impl App {
         let create_overlay: Element<'_, Message> = if let Some((_, p)) =
             self.create_presence.visible(now)
         {
-            let version_options = std::iter::once("latest".to_string())
-                .chain(self.versions.iter().cloned())
-                .collect::<Vec<_>>();
+            let version_options = if self.versions.is_empty() {
+                vec!["latest".to_string()]
+            } else {
+                self.versions.clone()
+            };
             let loader_options = ["Vanilla", "Forge", "Fabric", "NeoForge", "Quilt"]
                 .into_iter()
                 .map(str::to_owned)
                 .collect::<Vec<_>>();
             let loader_version_options = self.available_loader_versions.clone();
-            let minecraft_version_label = self
-                .selected_draft_minecraft_version()
-                .unwrap_or_else(|| "latest".into());
+            let minecraft_version_label = self.selected_draft_minecraft_version().map(|version| {
+                if version == "latest" { self.versions.first().cloned().unwrap_or(version) } else { version }
+            }).unwrap_or_else(|| "latest".into());
+            let recommended = recommended_mods::lookup(&self.draft_loader, &minecraft_version_label);
+            let no_recommendations = recommended.is_none();
+            let optional_available = recommended.as_ref().is_some_and(|list| !list.optional.is_empty());
+            let resolved_names = self.recommended_names.as_ref().filter(|(loader, version, _, _)| {
+                loader == &self.draft_loader && version == &minecraft_version_label
+            });
+            let essential_names = resolved_names.map(|(_, _, essential, _)| essential.as_slice()).unwrap_or(&[]);
+            let optional_names = resolved_names.map(|(_, _, _, optional)| optional.as_slice()).unwrap_or(&[]);
+            let essential_panel: Element<'_, Message> = if essential_names.is_empty() {
+                let message = if recommended.as_ref().is_some_and(|list| !list.essential.is_empty()) {
+                    "Loading mod names…"
+                } else {
+                    "No essential mods listed."
+                };
+                container(text(message).size(12)).width(230).padding(10).style(styles::popup).into()
+            } else {
+                let items = essential_names.iter().fold(column![], |items, name| {
+                    items.push(text(format!("• {name}")).size(12))
+                });
+                container(items.spacing(4)).width(230).padding(10).style(styles::popup).into()
+            };
+            let optional_panel: Element<'_, Message> = if optional_names.is_empty() {
+                let message = if optional_available { "Loading mod names…" } else { "No optional mods listed." };
+                container(text(message).size(12)).width(230).padding(10).style(styles::popup).into()
+            } else {
+                let items = optional_names.iter().fold(column![], |items, name| {
+                    items.push(text(format!("• {name}")).size(12))
+                });
+                container(items.spacing(4)).width(230).padding(10).style(styles::popup).into()
+            };
             let valid = !self.draft_instance_name.trim().is_empty()
                 && self.draft_instance_version.is_some()
                 && (self.draft_loader == "Vanilla"
@@ -7139,7 +7239,7 @@ impl App {
                         text(lang("instance.field.version")).size(13),
                         pick_list(
                             version_options,
-                            self.draft_instance_version.clone(),
+                            self.selected_draft_minecraft_version(),
                             Message::DraftVersionChanged,
                         )
                         .placeholder(lang("version.label.latest"))
@@ -7166,6 +7266,23 @@ impl App {
                         .spacing(10),
                     ]
                     .spacing(6),
+                    if no_recommendations {
+                        text("No mod list is defined for this loader and Minecraft version; both mod options are unavailable.").size(12)
+                    } else { text(lang("ui.placeholder.empty")) },
+                    row![
+                        row![
+                            toggler(self.add_essential_mods).label("Add Essential Mods")
+                                .on_toggle_maybe((!no_recommendations).then_some(Message::AddEssentialModsChanged as fn(bool) -> Message)),
+                            tooltip(text(" (?)").size(12), essential_panel, tooltip::Position::Bottom)
+                                .delay(Duration::from_millis(100)).gap(6),
+                        ].spacing(3).align_y(Center),
+                        row![
+                            toggler(self.add_optional_mods).label("Add Optional Mods")
+                                .on_toggle_maybe(optional_available.then_some(Message::AddOptionalModsChanged as fn(bool) -> Message)),
+                            tooltip(text(" (?)").size(12), optional_panel, tooltip::Position::Bottom)
+                                .delay(Duration::from_millis(100)).gap(6),
+                        ].spacing(3).align_y(Center),
+                    ].spacing(18),
                     if self.create_error.is_empty() {
                         text(lang("ui.placeholder.empty"))
                     } else {
