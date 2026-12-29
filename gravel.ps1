@@ -22,6 +22,7 @@ Options for configure:
   --setDeployHost user@host
   --setDeployPassword password     (use '' to remove it and go back to SSH keys)
   --remoteDirectory /path/on/server/
+  --version YY.VV.V
   --useReleaseDate true|yes|y|false|no|n
 '@
 }
@@ -30,10 +31,11 @@ function Get-Config {
     $config = [ordered]@{
         binary          = ''
         releaseName     = ''
+        version         = ''
+        useReleaseDate  = $false
         deployHost      = ''
         deployPassword  = ''
         remoteDirectory = ''
-        useReleaseDate  = $true
     }
     if (Test-Path -LiteralPath $configPath) {
         foreach ($line in Get-Content -LiteralPath $configPath -Encoding UTF8) {
@@ -44,7 +46,6 @@ function Get-Config {
             if ($null -eq $value) { throw "Invalid line in gravel.properties: $line" }
             $config[$key.Trim()] = $value.Trim()
         }
-        # Properties are text, so turn this one back into true/false
         $config.useReleaseDate = "$($config.useReleaseDate)" -in 'true', 'yes', 'y'
     }
     return $config
@@ -79,6 +80,16 @@ function Set-Config([string[]]$options) {
         switch ($name) {
             '--binary' { $config.binary = $value }
             '--releaseName' { $config.releaseName = $value }
+            '--version' { $config.version = $value }
+            '--useReleaseDate' {
+                if ($value -in 'true', 'yes', 'y') {
+                    $config.useReleaseDate = $true
+                } elseif ($value -in 'false', 'no', 'n') {
+                    $config.useReleaseDate = $false
+                } else {
+                    throw '--useReleaseDate takes true/yes/y or false/no/n.'
+                }
+            }
             '--setDeployHost' { $config.deployHost = $value }
             '--setDeployPassword' {
                 if ($value -eq '') {
@@ -93,15 +104,6 @@ function Set-Config([string[]]$options) {
                 $trimmed = $value.TrimEnd('/')
                 if ($trimmed -eq '') { $trimmed = '/' }
                 $config.remoteDirectory = $trimmed
-            }
-            '--useReleaseDate' {
-                if ($value -in 'true', 'yes', 'y') {
-                    $config.useReleaseDate = $true
-                } elseif ($value -in 'false', 'no', 'n') {
-                    $config.useReleaseDate = $false
-                } else {
-                    throw '--useReleaseDate takes true/yes/y or false/no/n.'
-                }
             }
             default { throw "Unknown option: $name" }
         }
@@ -130,33 +132,27 @@ function Assert-Command([string]$name) {
     }
 }
 
-# Sets an environment variable, or removes it when there is no value
-function Set-EnvValue([string]$name, [string]$value) {
-    if ($value) {
-        Set-Item -LiteralPath "Env:$name" -Value $value
-    } else {
-        Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
-    }
+# Reads the configured release identifier
+function Get-ReleaseId($config) {
+    if ($config.useReleaseDate) { return Get-Date -Format 'dd.MM.yyyy' }
+    Assert-Setting $config 'version' '^\d+\.\d+\.\d+$'
+    return $config.version
 }
 
-# Runs a cargo command with <BINARY>_RELEASE_DATE set (or cleared)
-function Invoke-Cargo([string[]]$cargoArgs, $config, [string]$releaseDate) {
+function Invoke-Cargo([string[]]$cargoArgs, $config, [string]$releaseId) {
     Assert-Command cargo
-    $variable = $null
-    if ($config.binary) {
-        $variable = $config.binary.ToUpperInvariant().Replace('-', '_') + '_RELEASE_DATE'
-        $previous = [Environment]::GetEnvironmentVariable($variable)
-    }
+    $previous = [Environment]::GetEnvironmentVariable('CATSTROLITH_RELEASE_ID')
     Push-Location $PSScriptRoot
     try {
-        if ($variable) { Set-EnvValue $variable $releaseDate }
+        Set-Item -LiteralPath 'Env:CATSTROLITH_RELEASE_ID' -Value $releaseId
         & cargo @cargoArgs
         if ($LASTEXITCODE -ne 0) {
             throw "cargo $($cargoArgs[0]) failed with exit code $LASTEXITCODE."
         }
     }
     finally {
-        if ($variable) { Set-EnvValue $variable $previous }
+        if ($previous) { Set-Item -LiteralPath 'Env:CATSTROLITH_RELEASE_ID' -Value $previous }
+        else { Remove-Item -LiteralPath 'Env:CATSTROLITH_RELEASE_ID' -ErrorAction SilentlyContinue }
         Pop-Location
     }
 }
@@ -177,8 +173,8 @@ function Stop-ProjectApp([string]$binary) {
 }
 
 # Builds the release executable and returns its path
-function Invoke-Build($config, [string]$releaseDate) {
-    Invoke-Cargo @('build', '--release', '--bin', $config.binary) $config $releaseDate | Out-Host
+function Invoke-Build($config, [string]$releaseId) {
+    Invoke-Cargo @('build', '--release', '--bin', $config.binary) $config $releaseId | Out-Host
     $path = Join-Path $PSScriptRoot "target\release\$($config.binary).exe"
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
         throw "Build succeeded but the executable was not found: $path"
@@ -186,7 +182,7 @@ function Invoke-Build($config, [string]$releaseDate) {
     return $path
 }
 
-function Invoke-Deploy($config, [string]$releaseDate) {
+function Invoke-Deploy($config, [string]$releaseId) {
     Assert-Command ssh
     Assert-Command scp
     Assert-Setting $config 'deployHost' '^[^@\s-][^@\s]*@[^@\s]+$'
@@ -194,12 +190,12 @@ function Invoke-Deploy($config, [string]$releaseDate) {
 
     $baseName = if ($config.releaseName) { $config.releaseName } else { $config.binary }
     if ($baseName -notmatch '^[A-Za-z0-9._-]+$') { throw "Invalid value for 'releaseName': $baseName" }
-    $fileName = if ($releaseDate) { "$baseName-$releaseDate.exe" } else { "$baseName.exe" }
+    $fileName = "$baseName-$releaseId.exe"
 
     $target = $config.deployHost
     $remoteDirectory = $config.remoteDirectory
     Write-Host "[1/4] Building $($config.binary)..."
-    $releasePath = Invoke-Build $config $releaseDate
+    $releasePath = Invoke-Build $config $releaseId
 
     # Give up on an unreachable or dropped connection instead of waiting silently
     $sshOptions = @('-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=15')
@@ -296,18 +292,18 @@ if ($command -notin 'check', 'test') {
     Assert-Setting $config 'binary' '^[A-Za-z0-9_-]+$'
 }
 
-$releaseDate = if ($config.useReleaseDate) { Get-Date -Format 'dd.MM.yyyy' } else { $null }
+$releaseId = Get-ReleaseId $config
 
 switch ($command) {
     'build' {
-        $path = Invoke-Build $config $releaseDate
+        $path = Invoke-Build $config $releaseId
         Write-Host "Built $path"
     }
-    'check' { Invoke-Cargo @('check') $config $releaseDate }
-    'test' { Invoke-Cargo @('test') $config $releaseDate }
+    'check' { Invoke-Cargo @('check') $config $releaseId }
+    'test' { Invoke-Cargo @('test') $config $releaseId }
     'run' {
         Stop-ProjectApp $config.binary
-        Invoke-Cargo @('run', '--bin', $config.binary) $config $releaseDate
+        Invoke-Cargo @('run', '--bin', $config.binary) $config $releaseId
     }
-    'deploy' { Invoke-Deploy $config $releaseDate }
+    'deploy' { Invoke-Deploy $config $releaseId }
 }

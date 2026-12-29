@@ -1,6 +1,6 @@
 [package]
 name = "catstrolith"
-version = "0.1.0"
+version = "26.15.2"
 edition = "2024"
 description = "A lightweight and simple minecraft launcher"
 license = "All Rights Reserved"

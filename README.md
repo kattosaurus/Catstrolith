@@ -43,7 +43,7 @@ So there are a few commands you can run:
 # Deploys to your VPS!
 ./gravel.ps1 deploy
 # Configure from your command line
-./gravel.ps1 configure --setDeployHost --remoteDirectory --useReleaseDate
+./gravel.ps1 configure --setDeployHost --remoteDirectory --version 26.15.2 --useReleaseDate false
 ```
 
 ## gravel.properties
@@ -64,8 +64,9 @@ deployHost=kattosaurus@your.ip.goes.here
 deployPassword=
 remoteDirectory=/home/kattosaurus/your/path
 
-# Release date instead of version to do updates
-useReleaseDate=true
+# Release identifier used when useReleaseDate is false
+version=26.15.2
+useReleaseDate=false
 ```
 
 

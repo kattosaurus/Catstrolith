@@ -652,10 +652,6 @@ fn installed_executable_path() -> PathBuf {
     launcher_binaries_dir().join("Catstrolith.exe")
 }
 
-fn build_date() -> Option<chrono::NaiveDate> {
-    chrono::NaiveDate::parse_from_str(env!("CATSTROLITH_BUILD_DATE"), "%d.%m.%Y").ok()
-}
-
 fn instances_dir() -> PathBuf {
     let destination = launcher_dir().join("instances");
     if destination.exists() {
@@ -820,24 +816,47 @@ fn hidden_command<S: AsRef<std::ffi::OsStr>>(program: S) -> std::process::Comman
 const UPDATE_BASE_URL: &str = "https://cdn.kattosaur.us/catstrolith/binaries/";
 const PRE_RELEASE_MESSAGE: &str = "Detected pre-release mode! If you're an user and you see this, it's bad!! Please report this as a bug at https://kattosaur.us/discord";
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum ReleaseId {
+    Date(chrono::NaiveDate),
+    Version(u32, u32, u32),
+}
+
+impl std::fmt::Display for ReleaseId {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Date(date) => write!(formatter, "{}", date.format("%d.%m.%Y")),
+            Self::Version(year, version, patch) => write!(formatter, "{year}.{version}.{patch}"),
+        }
+    }
+}
+
 #[derive(Clone)]
-struct DatedRelease {
-    date: chrono::NaiveDate,
+struct VersionedRelease {
+    id: ReleaseId,
     file_name: String,
 }
 
-fn parse_release_file_name(file_name: &str) -> Option<DatedRelease> {
-    let date_text = file_name
+fn parse_release_id(value: &str) -> Option<ReleaseId> {
+    if let Ok(date) = chrono::NaiveDate::parse_from_str(value, "%d.%m.%Y") {
+        return Some(ReleaseId::Date(date));
+    }
+    let parts = value.split('.').map(str::parse::<u32>).collect::<Result<Vec<_>, _>>().ok()?;
+    (parts.len() == 3).then(|| ReleaseId::Version(parts[0], parts[1], parts[2]))
+}
+
+fn parse_release_file_name(file_name: &str) -> Option<VersionedRelease> {
+    let version_text = file_name
         .strip_prefix("Catstrolith-")?
         .strip_suffix(".exe")?;
-    let date = chrono::NaiveDate::parse_from_str(date_text, "%d.%m.%Y").ok()?;
-    Some(DatedRelease {
-        date,
+    let id = parse_release_id(version_text)?;
+    Some(VersionedRelease {
+        id,
         file_name: file_name.to_owned(),
     })
 }
 
-fn releases_in_listing(listing: &str) -> Vec<DatedRelease> {
+fn releases_in_listing(listing: &str) -> Vec<VersionedRelease> {
     let mut releases = Vec::new();
     let mut remaining = listing;
     while let Some(start) = remaining.find("Catstrolith-") {
@@ -854,7 +873,7 @@ fn releases_in_listing(listing: &str) -> Vec<DatedRelease> {
     releases
 }
 
-fn local_release() -> Option<DatedRelease> {
+fn local_release_id() -> Option<ReleaseId> {
     let exe_path = installed_executable_path();
     if !exe_path.is_file() {
         return None;
@@ -864,21 +883,16 @@ fn local_release() -> Option<DatedRelease> {
         .as_ref()
         .and_then(|path| path.canonicalize().ok())
         == exe_path.canonicalize().ok();
-    let date = if is_current {
-        build_date()?
+    if is_current {
+        return parse_release_id(env!("CATSTROLITH_RELEASE_ID"));
     } else {
-        
-        let modified = std::fs::metadata(&exe_path).ok()?.modified().ok()?;
-        let dt: chrono::DateTime<chrono::Utc> = modified.into();
-        dt.date_naive()
-    };
-    Some(DatedRelease {
-        date,
-        file_name: "Catstrolith.exe".into(),
-    })
+        let version_path = launcher_binaries_dir().join("Catstrolith.version");
+        let version_text = std::fs::read_to_string(version_path).ok()?;
+        parse_release_id(version_text.trim())
+    }
 }
 
-async fn find_latest_release(client: &reqwest::Client) -> Result<Option<DatedRelease>, String> {
+async fn find_latest_release(client: &reqwest::Client) -> Result<Option<VersionedRelease>, String> {
     if let Ok(response) = client
         .get(format!("{UPDATE_BASE_URL}latest.txt"))
         .send()
@@ -908,14 +922,13 @@ async fn find_latest_release(client: &reqwest::Client) -> Result<Option<DatedRel
             .map_err(|error| error.to_string())?;
         if let Some(release) = releases_in_listing(&listing)
             .into_iter()
-            .max_by_key(|release| release.date)
+            .max_by_key(|release| release.id.clone())
         {
             return Ok(Some(release));
         }
     }
 
-    let today = chrono::Local::now().date_naive();
-    let file_name = format!("Catstrolith-{}.exe", today.format("%d.%m.%Y"));
+    let file_name = format!("Catstrolith-{}.exe", env!("CATSTROLITH_RELEASE_ID"));
     let response = client
         .get(format!("{UPDATE_BASE_URL}{file_name}"))
         .send()
@@ -964,9 +977,15 @@ async fn check_for_launcher_update_with_progress(
         return Ok(false);
     };
 
-    let current_date = build_date().or_else(|| local_release().map(|r| r.date));
+    let current_id = local_release_id();
     let needs_download = !target.is_file()
-        || current_date.is_none_or(|local_date| remote.date > local_date);
+        || current_id.as_ref().is_none_or(|local| match (&remote.id, local) {
+            (ReleaseId::Date(remote), ReleaseId::Date(local)) => remote > local,
+            (ReleaseId::Version(remote_y, remote_v, remote_p), ReleaseId::Version(local_y, local_v, local_p)) => {
+                (remote_y, remote_v, remote_p) > (local_y, local_v, local_p)
+            }
+            _ => true,
+        });
     if needs_download {
         if let Some(p) = &progress {
             set_op_progress(p, 15, 100, "Downloading Launcher Update");
@@ -1005,6 +1024,8 @@ async fn check_for_launcher_update_with_progress(
             std::fs::rename(&target, &backup).map_err(|error| error.to_string())?;
         }
         std::fs::rename(&staging, &target).map_err(|error| error.to_string())?;
+        std::fs::write(launcher_binaries_dir().join("Catstrolith.version"), remote.id.to_string())
+            .map_err(|error| error.to_string())?;
         if let Some(p) = &progress {
             set_op_progress(p, 100, 100, "Downloading Updates");
         }
@@ -8325,18 +8346,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_dated_releases_from_latest_txt_and_listings() {
-        let parsed = parse_release_file_name("Catstrolith-23.12.2026.exe").unwrap();
-        assert_eq!(parsed.date, chrono::NaiveDate::from_ymd_opt(2026, 12, 23).unwrap());
-        assert_eq!(parsed.file_name, "Catstrolith-23.12.2026.exe");
+    fn parses_versioned_releases_from_latest_txt_and_listings() {
+        let parsed = parse_release_file_name("Catstrolith-26.15.1.exe").unwrap();
+        assert_eq!(parsed.id, ReleaseId::Version(26, 15, 1));
+        assert_eq!(parsed.file_name, "Catstrolith-26.15.1.exe");
+        assert_eq!(
+            parse_release_file_name("Catstrolith-23.12.2026.exe").unwrap().id,
+            ReleaseId::Date(chrono::NaiveDate::from_ymd_opt(2026, 12, 23).unwrap())
+        );
         assert!(parse_release_file_name("Catstrolith-Installer.exe").is_none());
         assert!(parse_release_file_name("Catstrolith.exe").is_none());
-        let listing = "<a href=\"Catstrolith-22.12.2026.exe\">x</a> <a href=\"Catstrolith-23.12.2026.exe\">y</a>";
+        assert!(parse_release_file_name("Catstrolith-26.15.exe").is_none());
+        let listing = "<a href=\"Catstrolith-26.15.0.exe\">x</a> <a href=\"Catstrolith-26.15.1.exe\">y</a>";
         let newest = releases_in_listing(listing)
             .into_iter()
-            .max_by_key(|release| release.date)
+            .max_by_key(|release| release.id.clone())
             .unwrap();
-        assert_eq!(newest.file_name, "Catstrolith-23.12.2026.exe");
+        assert_eq!(newest.file_name, "Catstrolith-26.15.1.exe");
     }
 
     #[test]

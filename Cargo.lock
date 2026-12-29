@@ -551,7 +551,7 @@ dependencies = [
 
 [[package]]
 name = "catstrolith"
-version = "0.1.0"
+version = "26.15.2"
 dependencies = [
  "chrono",
  "futures-timer",
