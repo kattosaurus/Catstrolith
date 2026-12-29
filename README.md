@@ -25,13 +25,61 @@ It's a launcher for Minecraft: Java Edition, written in rust without tauri or We
 ## 3. Pick your skin from the launcher!
    > Like other big launchers (Like the Modrinth App) Pick your skin (Either a file or from your latest picks!) And jump straight in!
 
+# What is gravel?
+I was looking at my other java projects, and I saw gradle, and I said "It's annoying to specify the binary on every ``cargo`` command I run! So I decided to make gravel! You can use it for your projects too.
+
+I haven't made any plugins or stuff so you still need to run it from the comand line lol
+
+## Gravel commands
+
+So there are a few commands you can run:
+```properties
+# Runs your app via cargo run and runs the binary specified in gravel.properties
+./gravel.ps1 run
+# Does cargo test
+./gravel.ps1 test
+# Does cargo build lol
+./gravel.ps1 build
+# Deploys to your VPS!
+./gravel.ps1 deploy
+# Configure from your command line
+./gravel.ps1 configure --setDeployHost --remoteDirectory --useReleaseDate
+```
+
+## gravel.properties
+
+For gravel, you need a properties file next to the ps1 file!
+```properties
+################### Gravel configuration ###################
+# I was like looking for something like gradle but for Rust but there was nothing, so I made this!
+
+# Your app's binary name (To be compiled)
+releaseName=Catstrolith
+# The binary to run with run
+binary=catstrolith
+
+# Deploying configuration
+deployHost=kattosaurus@your.ip.goes.here
+# PLEASE DO NOT USE PASSSWORD! This is for people that refuse to change to publickey authentication
+deployPassword=
+remoteDirectory=/home/kattosaurus/your/path
+
+# Release date instead of version to do updates
+useReleaseDate=true
+```
+
+
+
 # How do I build it from scratch?
 ## 1. Pull the repository to your machine
    > Download it, either as a zip or with ``git clone https://github.com/kattosaurus/catstrolith``.
 ## 2. CurseForge access
    > No API key is needed! CurseForge searches and downloads go through the Catstrolith proxy at ``https://catstrolith.kattosaur.us/api/curseforge``. To self-host the proxy, put ``CURSEFORGE_API_KEY=...`` in ``proxy/curseforge.env`` on your server (see ``proxy/``).
 ## 3. Build with rust
-   > Go to ``https://rust-lang.org/tools/install/`` and download, then run ``cargo build --release --bin catstrolith``
+   > Go to ``https://rust-lang.org/tools/install/`` and download, then run 
+   ```properties
+   .\gravel.ps1 build
+   ```
 ## 4. Enjoy!
    > You've successfully built Catstrolith Launcher! Go ahead and play :D!
 

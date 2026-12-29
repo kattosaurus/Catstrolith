@@ -1,6 +1,6 @@
 use iced::border::Radius;
 use iced::overlay::menu;
-use iced::widget::{button, container, pick_list, text_input};
+use iced::widget::{button, container, pick_list, scrollable, text_input};
 use iced::{Background, Border, Color, Radians, Shadow, Theme, Vector, color, gradient};
 
 fn white(alpha: f32) -> Color {
@@ -230,7 +230,14 @@ pub fn library_card(_theme: &Theme) -> container::Style {
 }
 
 pub fn quick_play_tile(hover: f32) -> impl Fn(&Theme) -> container::Style {
-    library_card_animated(1.0, hover)
+    move |_| container::Style {
+        background: Some(Background::Color(white(0.045 + 0.045 * hover))),
+        border: Border {
+            radius: 6.0.into(),
+            ..Border::default()
+        },
+        ..container::Style::default()
+    }
 }
 
 pub fn library_launch_button(theme: &Theme, status: button::Status) -> button::Style {
@@ -415,4 +422,24 @@ pub fn separator(_theme: &Theme) -> container::Style {
         background: Some(Background::Color(white(0.14))),
         ..container::Style::default()
     }
+}
+
+pub fn scrollable_style(theme: &Theme, status: scrollable::Status) -> scrollable::Style {
+    let mut style = scrollable::default(theme, status);
+    let alpha = match status {
+        scrollable::Status::Active { .. } => 0.13,
+        scrollable::Status::Hovered { .. } => 0.25,
+        scrollable::Status::Dragged { .. } => 0.34,
+    };
+    let rail = scrollable::Rail {
+        background: None,
+        border: iced::border::rounded(3),
+        scroller: scrollable::Scroller {
+            background: Background::Color(white(alpha)),
+            border: iced::border::rounded(3),
+        },
+    };
+    style.vertical_rail = rail;
+    style.horizontal_rail = rail;
+    style
 }

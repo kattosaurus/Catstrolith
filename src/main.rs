@@ -28,6 +28,7 @@ mod secure_store;
 mod styles;
 
 static LANGUAGE: OnceLock<HashMap<String, String>> = OnceLock::new();
+static CONSOLE_LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
 
 pub(crate) fn lang(key: &str) -> String {
     let translations = LANGUAGE.get_or_init(|| {
@@ -244,7 +245,10 @@ struct App {
     mod_search_query: String,
     mod_project_type: mod_browser::ProjectType,
     mod_target_instance: Option<String>,
+    discover_installed_view: bool,
     mod_search_results: Vec<mod_browser::Project>,
+    mod_update_keys: std::collections::HashSet<String>,
+    mod_installed_files: HashMap<String, String>,
     mod_icon_cache: HashMap<String, image::Handle>,
     mod_search_loading: bool,
     mod_search_error: String,
@@ -290,6 +294,9 @@ struct App {
     name_changing: bool,
     name_change_allowed: bool,
     name_change_unlock_text: Option<String>,
+    laby_history_by_uuid: HashMap<String, LabyHistoryCache>,
+    laby_skin_previews: HashMap<String, image::Handle>,
+    laby_texture_loading: std::collections::HashSet<String>,
 
     
     window_size: Size,
@@ -332,6 +339,7 @@ struct VersionPickerState {
     project: mod_browser::Project,
     instance: Instance,
     project_type: mod_browser::ProjectType,
+    replace_file: Option<PathBuf>,
     versions: Vec<mod_browser::ProjectVersion>,
     selected: Option<mod_browser::ProjectVersion>,
     loading: bool,
@@ -426,6 +434,15 @@ fn set_launch_progress(progress: &Arc<Mutex<LaunchProgress>>, step: usize) {
             current.label = LAUNCH_STEPS[current.step].to_owned();
         }
     }
+}
+
+#[derive(Debug, Default)]
+struct LabyHistoryCache {
+    fetched_at: Option<Instant>,
+    retry_after: Option<Instant>,
+    entries: Vec<appearance::LabySkinEntry>,
+    error: Option<String>,
+    loading: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -688,9 +705,82 @@ fn app_instance_dir(name: &str) -> PathBuf {
     instances_dir().join(name)
 }
 
+fn choose_console_log_path() -> PathBuf {
+    let date = chrono::Local::now().format("%d-%m-%Y").to_string();
+    let logs_dir = launcher_dir().join("logs");
+    for index in 1u32.. {
+        let path = logs_dir.join(format!("Catstrolith {date}.{index}.log"));
+        if !path.exists() {
+            return path;
+        }
+    }
+    unreachable!("u32 log sequence exhausted")
+}
+
 fn console_log_path() -> PathBuf {
-    let date = chrono::Local::now().format("%d%m%Y");
-    launcher_dir().join("logs").join(format!("cl{date}.log"))
+    CONSOLE_LOG_PATH
+        .get()
+        .cloned()
+        .unwrap_or_else(choose_console_log_path)
+}
+
+fn compress_old_console_logs(current_log: &Path) {
+    let Some(logs_dir) = current_log.parent() else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(logs_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path == current_log
+            || !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("log"))
+            || !path.is_file()
+        {
+            continue;
+        }
+        let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let mut archive_path = path.with_extension("zip");
+        let mut suffix = 2u32;
+        while archive_path.exists() {
+            let stem = path.file_stem().and_then(|name| name.to_str()).unwrap_or("log");
+            archive_path = logs_dir.join(format!("{stem}.{suffix}.zip"));
+            suffix = suffix.saturating_add(1);
+        }
+        let Ok(archive_file) = std::fs::File::create(&archive_path) else {
+            continue;
+        };
+        let mut archive = zip::ZipWriter::new(archive_file);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        let archived = (|| -> std::io::Result<()> {
+            archive
+                .start_file(file_name, options)
+                .map_err(std::io::Error::other)?;
+            let mut input = std::fs::File::open(&path)?;
+            std::io::copy(&mut input, &mut archive)?;
+            archive.finish().map_err(std::io::Error::other)?;
+            Ok(())
+        })();
+        if archived.is_ok() {
+            let _ = std::fs::remove_file(path);
+        } else {
+            let _ = std::fs::remove_file(archive_path);
+        }
+    }
+}
+
+fn initialize_console_log() {
+    let path = choose_console_log_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::File::create(&path);
+    let _ = CONSOLE_LOG_PATH.set(path.clone());
+    compress_old_console_logs(&path);
+    append_log_line(&path, "Catstrolith started.");
 }
 
 fn append_log_line(path: &Path, line: &str) {
@@ -1014,6 +1104,36 @@ fn has_fabric_api(instance_name: &str) -> bool {
         })
 }
 
+fn installed_mod_file(instance_name: &str, project: &mod_browser::Project) -> Option<PathBuf> {
+    let title = project
+        .title
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect::<String>();
+    if title.len() < 3 {
+        return None;
+    }
+    std::fs::read_dir(app_instance_dir(instance_name).join("mods"))
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let extension = path.extension()?.to_str()?;
+            if !extension.eq_ignore_ascii_case("jar") {
+                return None;
+            }
+            let stem = path.file_stem()?.to_string_lossy();
+            let normalized = stem
+                .chars()
+                .filter(|ch| ch.is_ascii_alphanumeric())
+                .flat_map(char::to_lowercase)
+                .collect::<String>();
+            (normalized.contains(&title) || title.contains(&normalized)).then_some(path)
+        })
+        .next()
+}
+
 fn fabric_api_project() -> mod_browser::Project {
     mod_browser::Project {
         source: mod_browser::Source::Modrinth,
@@ -1056,6 +1176,33 @@ fn open_mod_page(url: &str) -> Result<(), String> {
     result
         .map(|_| ())
         .map_err(|error| format!("Could not open the mod page: {error}"))
+}
+
+fn open_laby_profile(uuid: &str) -> Result<(), String> {
+    let url = appearance::laby_profile_url(uuid);
+    let parsed = reqwest::Url::parse(&url).map_err(|error| error.to_string())?;
+    let host = parsed.host_str().unwrap_or_default();
+    if parsed.scheme() != "https" || host != "laby.net" {
+        return Err("Invalid laby.net profile URL.".into());
+    }
+
+    #[cfg(target_os = "windows")]
+    let result = hidden_command("rundll32.exe")
+        .arg("url.dll,FileProtocolHandler")
+        .arg(parsed.as_str())
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let result = hidden_command("open")
+        .arg(parsed.as_str())
+        .spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let result = hidden_command("xdg-open")
+        .arg(parsed.as_str())
+        .spawn();
+
+    result
+        .map(|_| ())
+        .map_err(|error| format!("Could not open laby.net profile: {error}"))
 }
 
 fn load_json<T: Serialize + for<'a> Deserialize<'a>>(name: &str) -> Vec<T> {
@@ -2361,7 +2508,10 @@ impl Default for App {
             mod_search_query: String::new(),
             mod_project_type: mod_browser::ProjectType::Mod,
             mod_target_instance,
+            discover_installed_view: false,
             mod_search_results: Vec::new(),
+            mod_update_keys: std::collections::HashSet::new(),
+            mod_installed_files: HashMap::new(),
             mod_icon_cache: HashMap::new(),
             mod_search_loading: false,
             mod_search_error: String::new(),
@@ -2406,6 +2556,9 @@ impl Default for App {
             name_changing: false,
             name_change_allowed,
             name_change_unlock_text,
+            laby_history_by_uuid: HashMap::new(),
+            laby_skin_previews: HashMap::new(),
+            laby_texture_loading: std::collections::HashSet::new(),
 
             window_size: Size::new(900.0, 600.0),
             now,
@@ -2512,8 +2665,10 @@ enum Message {
     ModSearchQueryChanged(String),
     ModProjectTypeChanged(mod_browser::ProjectType),
     ModTargetInstanceChanged(String),
+    DiscoverInstalledViewChanged(bool),
+    UninstallDiscoveredMod(String),
     SearchMods,
-    ModSearchLoaded(Vec<mod_browser::Project>, String),
+    ModSearchLoaded(Vec<mod_browser::Project>, String, std::collections::HashSet<String>),
     InstallMod(mod_browser::Project),
     ProjectVersionsLoaded(String, Result<Vec<mod_browser::ProjectVersion>, String>),
     SelectProjectVersion(mod_browser::ProjectVersion),
@@ -2546,6 +2701,10 @@ enum Message {
     SkinDragStart,
     SkinDragMove(iced::Point),
     SkinDragEnd,
+    LabyHistoryLoaded(String, Result<Vec<appearance::LabySkinEntry>, appearance::LabyFetchError>),
+    LabySkinTextureLoaded(String, bool, Result<Vec<u8>, String>),
+    UseLabySkin(appearance::LabySkinEntry),
+    OpenLabyProfile(String),
 }
 
 fn semibold() -> iced::Font {
@@ -2915,7 +3074,7 @@ impl App {
             Message::VersionsLoaded(Ok(versions)) => {
                 Some(langf("version.status.loaded", &[("count", &versions.len().to_string())]))
             }
-            Message::ModSearchLoaded(results, error) => {
+            Message::ModSearchLoaded(results, error, _) => {
                 if error.is_empty() {
                     Some(langf("mod.status.found", &[("count", &results.len().to_string())]))
                 } else {
@@ -2946,16 +3105,57 @@ impl App {
             return Task::none();
         };
         self.mod_search_loading = true;
+        self.mod_update_keys.clear();
         self.search_started = self.now;
         self.mod_search_error.clear();
+        let query = self.mod_search_query.clone();
+        let project_type = self.mod_project_type;
         Task::perform(
-            mod_browser::search(
-                self.mod_search_query.clone(),
-                instance.version,
-                instance.loader,
-                self.mod_project_type,
-            ),
-            |(results, error)| Message::ModSearchLoaded(results, error),
+            async move {
+                let (results, error) = mod_browser::search(
+                    query,
+                    instance.version.clone(),
+                    instance.loader.clone(),
+                    project_type,
+                )
+                .await;
+                let installed = if project_type == mod_browser::ProjectType::Mod {
+                    results
+                        .iter()
+                        .filter_map(|project| {
+                            installed_mod_file(&instance.name, project)
+                                .map(|path| (project.clone(), path))
+                        })
+                        .collect::<Vec<_>>()
+                } else {
+                    Vec::new()
+                };
+                let checks = iced::futures::future::join_all(installed.iter().map(|(project, path)| {
+                    let project = project.clone();
+                    let game_version = instance.version.clone();
+                    let loader = instance.loader.clone();
+                    let installed_file = path.file_name().map(|name| name.to_string_lossy().into_owned());
+                    async move {
+                        let versions = mod_browser::fetch_versions(
+                            project.clone(),
+                            game_version,
+                            loader,
+                            mod_browser::ProjectType::Mod,
+                        )
+                        .await
+                        .ok()?;
+                        let newest = versions.first()?;
+                        (installed_file.as_deref() != Some(newest.file_name.as_str()))
+                            .then(|| format!("{:?}:{}", project.source, project.id))
+                    }
+                }))
+                .await;
+                let update_keys = checks.into_iter().flatten().collect();
+                (results, error, update_keys)
+            },
+            |(results, error, update_keys)| {
+                Message::ModSearchLoaded(results, error, update_keys)
+            },
         )
     }
 
@@ -3034,9 +3234,13 @@ impl App {
             | Message::SkinDragStart
             | Message::SkinDragMove(_)
             | Message::SkinDragEnd
+            | Message::LabyHistoryLoaded(_, _)
+            | Message::LabySkinTextureLoaded(_, _, _)
+            | Message::UseLabySkin(_)
+            | Message::OpenLabyProfile(_)
             | Message::LoaderVersionsLoaded(_, _, _)
             | Message::VersionsLoaded(_)
-            | Message::ModSearchLoaded(_, _)
+            | Message::ModSearchLoaded(_, _, _)
             | Message::ModInstallFinished(_, _, _)
             | Message::DeleteInstanceFinished(_, _)
             | Message::InstanceIconChosen(_, _)
@@ -3873,6 +4077,98 @@ impl App {
                 self.skin_drag_last = None;
                 Task::none()
             }
+            Message::LabyHistoryLoaded(uuid_key, res) => {
+                let cache = self.laby_history_by_uuid.entry(uuid_key).or_default();
+                cache.loading = false;
+                match res {
+                    Ok(entries) => {
+                        cache.fetched_at = Some(Instant::now());
+                        cache.retry_after = None;
+                        cache.error = None;
+                        let mut tasks = Vec::new();
+                        for entry in &entries {
+                            if !self.laby_skin_previews.contains_key(&entry.image_hash)
+                                && !self.laby_texture_loading.contains(&entry.image_hash)
+                            {
+                                let hash = entry.image_hash.clone();
+                                let slim = entry.slim_skin;
+                                self.laby_texture_loading.insert(hash.clone());
+                                tasks.push(Task::perform(
+                                    appearance::fetch_laby_skin_texture(hash.clone()),
+                                    move |r| Message::LabySkinTextureLoaded(hash, slim, r),
+                                ));
+                            }
+                        }
+                        cache.entries = entries;
+                        Task::batch(tasks)
+                    }
+                    Err(err) => {
+                        if let appearance::LabyFetchError::RateLimited { retry_after_secs } = err {
+                            cache.retry_after =
+                                Some(Instant::now() + Duration::from_secs(retry_after_secs));
+                        }
+                        cache.error = Some(err.display_message());
+                        Task::none()
+                    }
+                }
+            }
+            Message::LabySkinTextureLoaded(image_hash, slim_skin, res) => {
+                self.laby_texture_loading.remove(&image_hash);
+                if let Ok(bytes) = res {
+                    if let Some(tex) =
+                        appearance::SkinTexture::from_png_bytes(&bytes, Some(slim_skin))
+                    {
+                        let preview = appearance::render_skin_3d(
+                            &tex,
+                            150,
+                            180,
+                            appearance::DEFAULT_YAW,
+                            appearance::DEFAULT_PITCH,
+                        );
+                        self.laby_skin_previews.insert(image_hash, preview);
+                    }
+                }
+                Task::none()
+            }
+            Message::UseLabySkin(entry) => {
+                let Some(bytes) = appearance::load_cached_laby_skin_bytes(&entry.image_hash) else {
+                    if !self.laby_texture_loading.contains(&entry.image_hash) {
+                        let hash = entry.image_hash.clone();
+                        let slim = entry.slim_skin;
+                        self.laby_texture_loading.insert(hash.clone());
+                        return Task::perform(
+                            appearance::fetch_laby_skin_texture(hash.clone()),
+                            move |r| Message::LabySkinTextureLoaded(hash, slim, r),
+                        );
+                    }
+                    return Task::none();
+                };
+                let variant_hint = if entry.slim_skin { "slim" } else { "classic" };
+                let label = entry
+                    .last_seen_at
+                    .as_deref()
+                    .map(appearance::format_laby_date)
+                    .map(|d| format!("Skin ({d})"))
+                    .unwrap_or_else(|| appearance::next_default_skin_name(&self.appearance.skins));
+                let url = Some(format!("https://laby.net/texture/{}.png", entry.image_hash));
+                match appearance::save_skin_bytes(&bytes, label, Some(variant_hint), url) {
+                    Ok((skin, png_bytes)) => {
+                        self.appearance_error.clear();
+                        self.register_saved_skin(skin.clone(), &png_bytes, true);
+                        self.upload_skin_if_microsoft(Some(skin), png_bytes)
+                    }
+                    Err(err) => {
+                        self.appearance_error = err;
+                        Task::none()
+                    }
+                }
+            }
+            Message::OpenLabyProfile(uuid) => {
+                if let Err(err) = open_laby_profile(&uuid) {
+                    self.appearance_error = err;
+                }
+                Task::none()
+            }
             Message::RefreshVersions => {
                 self.status = lang("version.status.loading_minecraft");
                 Self::load_versions()
@@ -4518,6 +4814,8 @@ impl App {
             Message::ModTargetInstanceChanged(instance_name) => {
                 self.fabric_api_installed = has_fabric_api(&instance_name);
                 self.mod_target_instance = Some(instance_name);
+                self.mod_installed_files.clear();
+                self.mod_update_keys.clear();
                 self.mod_search_results.clear();
                 self.mod_icon_cache.clear();
                 self.mod_dependency_suggestions.clear();
@@ -4527,8 +4825,33 @@ impl App {
                     Task::none()
                 }
             }
+            Message::DiscoverInstalledViewChanged(installed) => {
+                self.discover_installed_view = installed;
+                Task::none()
+            }
+            Message::UninstallDiscoveredMod(file_name) => {
+                if let Some(instance_name) = self.mod_target_instance.as_deref() {
+                    let mods_dir = app_instance_dir(instance_name).join("mods");
+                    let safe_name = Path::new(&file_name)
+                        .file_name()
+                        .filter(|name| name.to_string_lossy() == file_name);
+                    if let Some(safe_name) = safe_name {
+                        match std::fs::remove_file(mods_dir.join(safe_name)) {
+                            Ok(()) => self.mod_install_status = langf(
+                                "mod.status.uninstalled_file",
+                                &[("file", &file_name)],
+                            ),
+                            Err(error) => self.mod_install_status = error.to_string(),
+                        }
+                        self.mod_installed_files
+                            .retain(|_, installed| installed != &file_name);
+                        self.fabric_api_installed = has_fabric_api(instance_name);
+                    }
+                }
+                Task::none()
+            }
             Message::SearchMods => self.start_mod_search(),
-            Message::ModSearchLoaded(results, error) => {
+            Message::ModSearchLoaded(results, error, update_keys) => {
                 self.mod_icon_cache = results
                     .iter()
                     .filter_map(|project| {
@@ -4541,6 +4864,22 @@ impl App {
                     })
                     .collect();
                 self.mod_search_results = results;
+                self.mod_update_keys = update_keys;
+                self.mod_installed_files.clear();
+                if self.mod_project_type == mod_browser::ProjectType::Mod {
+                    if let Some(instance_name) = self.mod_target_instance.as_deref() {
+                        for project in &self.mod_search_results {
+                            if let Some(path) = installed_mod_file(instance_name, project) {
+                                if let Some(file_name) = path.file_name() {
+                                    self.mod_installed_files.insert(
+                                        format!("{:?}:{}", project.source, project.id),
+                                        file_name.to_string_lossy().into_owned(),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
                 self.mod_search_error = error;
                 self.mod_search_loading = false;
                 self.results_anim = fade_in(now);
@@ -4565,6 +4904,9 @@ impl App {
                     project: project.clone(),
                     instance: instance.clone(),
                     project_type,
+                    replace_file: (project_type == mod_browser::ProjectType::Mod)
+                        .then(|| installed_mod_file(&instance.name, &project))
+                        .flatten(),
                     versions: Vec::new(),
                     selected: None,
                     loading: true,
@@ -4650,6 +4992,7 @@ impl App {
                 let project = picker.project;
                 let instance = picker.instance;
                 let project_type = picker.project_type;
+                let replace_file = picker.replace_file;
                 let install_key = format!("{:?}:{}", project.source, project.id);
                 self.mod_installing = Some(install_key.clone());
                 self.mod_install_status =
@@ -4694,6 +5037,11 @@ impl App {
                             Some(&dl_cb),
                         )
                         .await?;
+                        if let Some(old_file) = replace_file {
+                            if old_file != outcome.downloaded_path {
+                                let _ = std::fs::remove_file(old_file);
+                            }
+                        }
                         let imported = if project_type == mod_browser::ProjectType::Modpack {
                             let archive = outcome.downloaded_path.clone();
                             let p_import = progress.clone();
@@ -4729,6 +5077,18 @@ impl App {
                         Ok((outcome, imported)) => {
                             let target_is_selected = self.mod_target_instance.as_deref()
                                 == Some(installed_instance.as_str());
+                            if target_is_selected
+                                && outcome.downloaded_path.parent().and_then(Path::file_name)
+                                    == Some(std::ffi::OsStr::new("mods"))
+                            {
+                                if let Some(file_name) = outcome.downloaded_path.file_name() {
+                                    self.mod_installed_files.insert(
+                                        install_key.clone(),
+                                        file_name.to_string_lossy().into_owned(),
+                                    );
+                                    self.mod_update_keys.remove(&install_key);
+                                }
+                            }
                             if target_is_selected
                                 && install_key == format!("Modrinth:{FABRIC_API_PROJECT_ID}")
                             {
@@ -5318,8 +5678,8 @@ impl App {
                 })
                 .take(3)
                 .collect::<Vec<_>>();
-            let mut quick_cards = row![].spacing(10).width(Fill);
-            for (quick_slot, &index) in quick_instances.iter().enumerate() {
+            let mut quick_list = column![].spacing(2).width(Fill);
+            for &index in &quick_instances {
                 let instance = &self.instances[index];
                 let menu_p = self
                     .menu_presence
@@ -5384,14 +5744,7 @@ impl App {
                     container(text(lang("ui.placeholder.empty"))).into()
                 };
                 if quick_menu_open {
-                    let content_left = 24.0 + 20.0 * (1.0 - content_p);
-                    let content_width = (win.width - sidebar_width - content_left - 24.0).max(0.0);
-                    let card_width = (content_width
-                        - 10.0 * quick_instances.len().saturating_sub(1) as f32)
-                        / quick_instances.len().max(1) as f32;
-                    let card_right =
-                        content_left + quick_slot as f32 * (card_width + 10.0) + card_width;
-                    let right_padding = (win.width - card_right + 47.0).max(0.0);
+                    let right_padding = (sidebar_width + 24.0 + 47.0).max(0.0);
                     quick_menu_popup = Some((opaque(quick_menu), right_padding));
                 }
                 let quick_key = format!("quick:{}", instance.name);
@@ -5402,7 +5755,7 @@ impl App {
                 let tile = container(
                     container(
                         row![
-                            image(self.icon_for(instance)).width(42.5).height(42.5),
+                            image(self.icon_for(instance)).width(38).height(38),
                             column![
                                 text(&instance.name).size(17.5).font(semibold()),
                                 text(format!("{} - {}", instance.loader, instance.version))
@@ -5428,19 +5781,19 @@ impl App {
                         .spacing(9)
                         .align_y(Center),
                     )
-                    .height(70)
+                        .height(54)
                     .align_y(Center),
                 )
                 .width(Fill)
-                .height(76.3)
+                .height(60)
                 .padding(Padding {
-                    top: 3.15,
+                    top: 3.0,
                     right: 12.6,
-                    bottom: 3.15,
+                    bottom: 3.0,
                     left: 12.6,
                 })
                 .style(styles::quick_play_tile(quick_hover));
-                quick_cards = quick_cards.push(
+                quick_list = quick_list.push(
                     mouse_area(tile)
                         .on_enter(Message::CardHover(quick_key.clone(), true))
                         .on_exit(Message::CardHover(quick_key, false)),
@@ -5452,7 +5805,7 @@ impl App {
                     .style(faded(0.65))
                     .into()
             } else {
-                quick_cards.into()
+                quick_list.into()
             };
 
             let grid_width = (win.width - sidebar_width - 48.0).max(160.0);
@@ -5776,6 +6129,21 @@ impl App {
             for (i, project) in shown.enumerate() {
                 let p = ((results_p - 0.08 * i.min(5) as f32) / 0.6).clamp(0.0, 1.0);
                 let install_key = format!("{:?}:{}", project.source, project.id);
+                let installed_file = (self.mod_project_type == mod_browser::ProjectType::Mod)
+                    .then(|| {
+                        selected_instance.and_then(|instance| {
+                            self.mod_installed_files
+                                .get(&install_key)
+                                .map(|file_name| {
+                                    app_instance_dir(&instance.name)
+                                        .join("mods")
+                                        .join(file_name)
+                                })
+                                .or_else(|| installed_mod_file(&instance.name, project))
+                        })
+                    })
+                    .flatten();
+                let has_update = self.mod_update_keys.contains(&install_key);
                 let icon = self
                     .mod_icon_cache
                     .get(&install_key)
@@ -5783,6 +6151,10 @@ impl App {
                     .unwrap_or_else(|| self.instance_icon.clone());
                 let install_label = if self.mod_installing.as_deref() == Some(&install_key) {
                     lang("mod.status.installing")
+                } else if installed_file.is_some() && has_update {
+                    lang("mod.action.update")
+                } else if installed_file.is_some() {
+                    lang("mod.action.uninstall")
                 } else {
                     match self.mod_project_type {
                         mod_browser::ProjectType::Mod => lang("mod.action.add_to_instance"),
@@ -5824,10 +6196,21 @@ impl App {
                                     .on_press(Message::OpenModPage(project.page_url.clone()))
                                     .style(styles::faded_button(styles::secondary_button, p)),
                                 button(text(install_label).font(quicksand()))
-                                    .on_press_maybe(
+                                    .on_press_maybe(if let Some(path) = &installed_file {
+                                        if has_update {
+                                            (can_install && self.mod_installing.is_none())
+                                                .then(|| Message::InstallMod(project.clone()))
+                                        } else {
+                                            path.file_name().map(|name| {
+                                                Message::UninstallDiscoveredMod(
+                                                    name.to_string_lossy().into_owned(),
+                                                )
+                                            })
+                                        }
+                                    } else {
                                         (can_install && self.mod_installing.is_none())
-                                            .then(|| Message::InstallMod(project.clone())),
-                                    )
+                                            .then(|| Message::InstallMod(project.clone()))
+                                    })
                                     .style(styles::faded_button(styles::primary_button, p)),
                             ]
                             .spacing(8),
@@ -5876,7 +6259,9 @@ impl App {
                 .menu_style(styles::menu)
                 .width(150),
             ];
-            if self.mod_project_type != mod_browser::ProjectType::Modpack {
+            if self.mod_project_type != mod_browser::ProjectType::Modpack
+                || self.discover_installed_view
+            {
                 filters = filters.push(
                     pick_list(
                         instance_names,
@@ -5915,6 +6300,23 @@ impl App {
                 filters,
             ]
             .spacing(12);
+            mod_page = mod_page.push(
+                row![
+                    button(text(lang("mod.tab.browse")))
+                        .on_press(Message::DiscoverInstalledViewChanged(false))
+                        .style(styles::faded_button(
+                            styles::secondary_button,
+                            if self.discover_installed_view { 0.65 } else { 1.0 },
+                        )),
+                    button(text(lang("mod.tab.installed")))
+                        .on_press(Message::DiscoverInstalledViewChanged(true))
+                        .style(styles::faded_button(
+                            styles::secondary_button,
+                            if self.discover_installed_view { 1.0 } else { 0.65 },
+                        )),
+                ]
+                .spacing(8),
+            );
             if self.mod_project_type == mod_browser::ProjectType::Mod
                 && selected_instance.is_some_and(|instance| instance.loader == "Fabric")
                 && !self.fabric_api_installed
@@ -5960,6 +6362,57 @@ impl App {
                         .style(faded(0.7)),
                 );
             }
+            if self.discover_installed_view {
+                let mut installed = column![].spacing(8);
+                if let Some(instance) = selected_instance {
+                    let files = std::fs::read_dir(app_instance_dir(&instance.name).join("mods"))
+                        .ok()
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .filter_map(|entry| {
+                            let path = entry.path();
+                            let is_jar = path
+                                .extension()
+                                .and_then(|ext| ext.to_str())
+                                .is_some_and(|ext| ext.eq_ignore_ascii_case("jar"));
+                            if is_jar {
+                                Some(path.file_name()?.to_string_lossy().into_owned())
+                            } else {
+                                None
+                            }
+                        })
+                        .collect::<Vec<_>>();
+                    if files.is_empty() {
+                        installed = installed.push(text(lang("mod.status.no_installed_mods")).size(13));
+                    }
+                    for file_name in files {
+                        installed = installed.push(
+                            container(
+                                row![
+                                    text(file_name.clone()).size(14).width(Fill),
+                                    button(text(lang("mod.action.uninstall")))
+                                        .on_press(Message::UninstallDiscoveredMod(file_name.clone()))
+                                        .style(styles::secondary_button),
+                                ]
+                                .spacing(12)
+                                .align_y(Center),
+                            )
+                            .width(Fill)
+                            .padding(10)
+                            .style(styles::library_card),
+                        );
+                    }
+                } else {
+                    installed = installed.push(text(lang("mod.hint.create_instance_first")).size(13));
+                }
+                mod_page = mod_page.push(
+                    scrollable(installed)
+                        .height(Fill)
+                        .style(styles::scrollable_style),
+                );
+                mod_page.into()
+            } else {
             if !self.mod_search_error.is_empty() {
                 mod_page = mod_page.push(text(localize(&self.mod_search_error)).size(12).style(faded(0.75)));
             }
@@ -5969,7 +6422,10 @@ impl App {
             if let Some(dependency_section) = dependency_section {
                 mod_page = mod_page.push(dependency_section);
             }
-            mod_page.push(scrollable(results).height(Fill)).into()
+            mod_page
+                .push(scrollable(results).height(Fill).style(styles::scrollable_style))
+                .into()
+            }
         } else if self.name == "Configuration" {
             let toggle_label = if self.settings.hide_to_tray_on_launch {
                 "Yes"
@@ -6146,14 +6602,45 @@ impl App {
             if !self.settings_error.is_empty() {
                 settings_page = settings_page.push(text(localize(&self.settings_error)).size(12));
             }
-            scrollable(settings_page).height(Fill).into()
+            scrollable(settings_page)
+                .height(Fill)
+                .style(styles::scrollable_style)
+                .into()
         } else if self.name == "Appearance" {
+            let active_uuid = self
+                .active_account
+                .and_then(|i| self.accounts.get(i))
+                .and_then(|acc| acc.uuid.as_deref())
+                .map(appearance::format_laby_uuid);
+
+            let laby_cache = active_uuid
+                .as_deref()
+                .and_then(|uuid| self.laby_history_by_uuid.get(uuid));
+
+            let laby_credit: Element<'_, Message> = if let Some(uuid) = active_uuid.clone() {
+                button(
+                    text("Skin history by laby.net ↗")
+                        .size(12)
+                        .style(faded(0.65)),
+                )
+                .on_press(Message::OpenLabyProfile(uuid))
+                .padding([4, 8])
+                .style(styles::titlebar_button)
+                .into()
+            } else {
+                text("Skin history by laby.net")
+                    .size(12)
+                    .style(faded(0.5))
+                    .into()
+            };
+
             let header = row![
                 text(lang("skin.section.customize"))
                     .size(26)
                     .font(semibold())
                     .style(faded(content_p))
                     .width(Fill),
+                laby_credit,
                 button(
                     text(if self.skin_uploading {
                         lang("skin.status.uploading_short")
@@ -6171,104 +6658,166 @@ impl App {
             .align_y(Center)
             .width(Fill);
 
-            
             let mut skin_grid = column![].spacing(10).width(Fill);
-            if self.appearance.skins.is_empty() {
-                skin_grid = skin_grid.push(
-                    container(
-                        column![
-                            text(lang("skin.empty.title"))
-                                .size(15)
-                                .font(semibold())
-                                .style(faded(0.85)),
-                            text(lang("skin.empty.hint"))
+            match active_uuid {
+                None => {
+                    skin_grid = skin_grid.push(
+                        container(
+                            text("Sign in with a Microsoft account to view your skin history.")
                                 .size(13)
                                 .style(faded(0.6)),
-                        ]
-                        .spacing(6),
-                    )
-                    .width(Fill)
-                    .padding(20)
-                    .style(styles::library_card),
-                );
-            } else {
-                let mut current_row = row![].spacing(10).width(Fill);
-                let mut count = 0;
-                for skin in self.appearance.skins.iter().rev() {
-                    let is_selected = self
-                        .appearance
-                        .active_skin_id
-                        .as_deref()
-                        == Some(skin.id.as_str());
-                    let preview = self
-                        .skin_previews
-                        .get(&skin.id)
-                        .cloned()
-                        .unwrap_or_else(|| self.skin_preview_big.clone());
-                    let is_renaming = self.skin_rename_target.as_deref() == Some(skin.id.as_str());
-                    let label_widget: Element<'_, Message> = if is_renaming {
-                        text_input("Skin name", &self.skin_rename_draft)
-                            .on_input(Message::SkinRenameDraftChanged)
-                            .on_submit(Message::CommitRenameSkin)
-                            .padding([2, 6])
-                            .size(12)
-                            .width(Fill)
-                            .style(styles::input)
-                            .into()
-                    } else {
-                        button(
-                            text(&skin.name)
-                                .size(12)
-                                .wrapping(Wrapping::None)
-                                .style(faded(0.85)),
                         )
-                        .on_press(Message::BeginRenameSkin(skin.id.clone()))
-                        .padding([1, 4])
-                        .style(styles::titlebar_button)
-                        .into()
-                    };
-                    let tile = container(
-                        column![
-                            button(
-                                image(preview)
+                        .width(Fill)
+                        .padding(20)
+                        .style(styles::library_card),
+                    );
+                }
+                Some(_) => match laby_cache {
+                    None => {
+                        skin_grid = skin_grid.push(
+                            container(
+                                text("Loading skin history from laby.net…")
+                                    .size(13)
+                                    .style(faded(0.6)),
+                            )
+                            .width(Fill)
+                            .padding(20)
+                            .style(styles::library_card),
+                        );
+                    }
+                    Some(cache) if cache.loading && cache.entries.is_empty() => {
+                        skin_grid = skin_grid.push(
+                            container(
+                                text("Loading skin history from laby.net…")
+                                    .size(13)
+                                    .style(faded(0.6)),
+                            )
+                            .width(Fill)
+                            .padding(20)
+                            .style(styles::library_card),
+                        );
+                    }
+                    Some(cache) if cache.entries.is_empty() => {
+                        if let Some(ref err) = cache.error {
+                            skin_grid = skin_grid.push(
+                                container(
+                                    text(err.clone()).size(13).style(|_: &Theme| text::Style {
+                                        color: Some(Color::from_rgba8(255, 110, 115, 1.0)),
+                                    }),
+                                )
+                                .width(Fill)
+                                .padding(20)
+                                .style(styles::library_card),
+                            );
+                        } else {
+                            skin_grid = skin_grid.push(
+                                container(
+                                    text("No skin history found on laby.net for this account.")
+                                        .size(13)
+                                        .style(faded(0.6)),
+                                )
+                                .width(Fill)
+                                .padding(20)
+                                .style(styles::library_card),
+                            );
+                        }
+                    }
+                    Some(cache) => {
+                        if let Some(ref err) = cache.error {
+                            skin_grid = skin_grid.push(
+                                text(err.clone()).size(12).style(|_: &Theme| text::Style {
+                                    color: Some(Color::from_rgba8(255, 110, 115, 1.0)),
+                                }),
+                            );
+                        }
+                        let mut current_row = row![].spacing(10).width(Fill);
+                        let mut count = 0;
+                        for entry in &cache.entries {
+                            let is_active = entry.active;
+                            let preview_widget: Element<'_, Message> = if let Some(handle) =
+                                self.laby_skin_previews.get(&entry.image_hash)
+                            {
+                                image(handle.clone())
                                     .width(Fill)
                                     .height(112)
-                                    .content_fit(ContentFit::Contain),
+                                    .content_fit(ContentFit::Contain)
+                                    .into()
+                            } else {
+                                container(text("Loading…").size(11).style(faded(0.5)))
+                                    .width(Fill)
+                                    .height(112)
+                                    .center_x(Fill)
+                                    .center_y(112)
+                                    .into()
+                            };
+                            let date_label = entry
+                                .last_seen_at
+                                .as_deref()
+                                .map(appearance::format_laby_date)
+                                .unwrap_or_else(|| "Unknown date".into());
+                            let model_label = if entry.slim_skin { "Slim" } else { "Classic" };
+                            let mut meta_row = row![
+                                text(date_label).size(11).style(faded(0.8)),
+                                text("·").size(11).style(faded(0.4)),
+                                text(model_label).size(11).style(faded(0.55)),
+                            ]
+                            .spacing(4)
+                            .align_y(Center);
+                            if is_active {
+                                meta_row = meta_row.push(
+                                    container(
+                                        text("Active")
+                                            .size(10)
+                                            .font(semibold())
+                                            .style(|theme: &Theme| text::Style {
+                                                color: Some(theme.palette().primary),
+                                            }),
+                                    )
+                                    .padding([1, 5]),
+                                );
+                            }
+                            let tile = container(
+                                button(
+                                    column![preview_widget, meta_row]
+                                        .spacing(4)
+                                        .align_x(Center),
+                                )
+                                .on_press(Message::UseLabySkin(entry.clone()))
+                                .padding(0)
+                                .width(Fill)
+                                .style(styles::titlebar_button),
                             )
-                            .on_press(Message::SelectSkin(skin.id.clone()))
-                            .padding(0)
-                            .width(Fill)
-                            .style(styles::titlebar_button),
-                            label_widget,
-                        ]
-                        .spacing(4)
-                        .align_x(Center),
-                    )
-                    .padding(10)
-                    .width(Length::FillPortion(1))
-                    .style(move |theme| {
-                        let s = styles::skin_card(is_selected)(theme, iced::widget::button::Status::Active);
-                        container::Style {
-                            background: s.background,
-                            border: s.border,
-                            text_color: Some(s.text_color),
-                            ..container::Style::default()
+                            .padding(10)
+                            .width(Length::FillPortion(1))
+                            .style(move |theme| {
+                                let s = styles::skin_card(is_active)(
+                                    theme,
+                                    iced::widget::button::Status::Active,
+                                );
+                                container::Style {
+                                    background: s.background,
+                                    border: s.border,
+                                    text_color: Some(s.text_color),
+                                    ..container::Style::default()
+                                }
+                            });
+                            current_row = current_row.push(tile);
+                            count += 1;
+                            if count == 3 {
+                                skin_grid = skin_grid.push(current_row);
+                                current_row = row![].spacing(10).width(Fill);
+                                count = 0;
+                            }
                         }
-                    });
-                    current_row = current_row.push(tile);
-                    count += 1;
-                    if count == 3 {
-                        skin_grid = skin_grid.push(current_row);
-                        current_row = row![].spacing(10).width(Fill);
-                        count = 0;
+                        if count > 0 {
+                            for _ in count..3 {
+                                current_row =
+                                    current_row.push(Space::new().width(Length::FillPortion(1)));
+                            }
+                            skin_grid = skin_grid.push(current_row);
+                        }
                     }
-                }
-                if count > 0 {
-                    for _ in count..3 {
-                        current_row = current_row.push(Space::new().width(Length::FillPortion(1)));
-                    }
-                    skin_grid = skin_grid.push(current_row);
-                }
+                },
             }
 
             let big_preview_card = container(
@@ -6293,7 +6842,11 @@ impl App {
             .style(styles::library_card);
 
             let skin_section = row![
-                container(scrollable(skin_grid).height(395))
+                container(
+                    scrollable(skin_grid)
+                        .height(395)
+                        .style(styles::scrollable_style),
+                )
                     .width(Fill),
                 big_preview_card,
             ]
@@ -6430,7 +6983,10 @@ impl App {
                 );
             }
 
-            scrollable(page_col).height(Fill).into()
+            scrollable(page_col)
+                .height(Fill)
+                .style(styles::scrollable_style)
+                .into()
         } else {
             column![
                 text(lang(title))
@@ -7014,6 +7570,7 @@ impl App {
         let Some(token) = account.token.clone() else {
             return Task::none();
         };
+        let uuid = account.uuid.clone();
         let profile_task = Task::perform(
             appearance::fetch_profile_skin(token.clone()),
             move |res| Message::ProfileSkinLoaded(index, res),
@@ -7022,7 +7579,40 @@ impl App {
             appearance::fetch_name_change_status(token),
             move |res| Message::NameChangeStatusLoaded(index, res),
         );
-        Task::batch([profile_task, name_task])
+        let laby_task = uuid
+            .as_deref()
+            .map(|u| self.maybe_fetch_laby_history(u))
+            .unwrap_or_else(Task::none);
+        Task::batch([profile_task, name_task, laby_task])
+    }
+
+    fn maybe_fetch_laby_history(&mut self, uuid: &str) -> Task<Message> {
+        let key = appearance::format_laby_uuid(uuid);
+        if key.is_empty() {
+            return Task::none();
+        }
+        let now = Instant::now();
+        let cache = self.laby_history_by_uuid.entry(key.clone()).or_default();
+        if cache.loading {
+            return Task::none();
+        }
+        if let Some(retry_at) = cache.retry_after {
+            if now < retry_at {
+                return Task::none();
+            }
+        }
+        if let Some(fetched_at) = cache.fetched_at {
+            if now.duration_since(fetched_at)
+                < Duration::from_secs(appearance::LABY_HISTORY_CACHE_TTL_SECS)
+            {
+                return Task::none();
+            }
+        }
+        cache.loading = true;
+        Task::perform(
+            appearance::fetch_laby_skin_history(key.clone()),
+            move |res| Message::LabyHistoryLoaded(key, res),
+        )
     }
 
     fn theme(&self) -> Theme {
@@ -7202,8 +7792,17 @@ impl ConsoleApp {
                     let modified = metadata.modified().ok();
                     if modified != self.modified {
                         if let Ok(contents) = std::fs::read_to_string(&self.log_path) {
+                            let old_content_height =
+                                self.lines.len() as f32 * CONSOLE_LINE_HEIGHT;
+                            let was_at_bottom = self.scroll_y + self.viewport_height
+                                >= old_content_height - CONSOLE_LINE_HEIGHT;
                             self.contents = contents;
                             self.reflow_lines();
+                            if was_at_bottom {
+                                self.scroll_y = (self.lines.len() as f32 * CONSOLE_LINE_HEIGHT
+                                    - self.viewport_height)
+                                    .max(0.0);
+                            }
                             self.modified = modified;
                         }
                     }
@@ -7347,7 +7946,9 @@ impl ConsoleApp {
         });
         let body = container(
             scrollable(log_content)
+                .anchor_bottom()
                 .height(Fill)
+                .style(styles::scrollable_style)
                 .on_scroll(ConsoleMessage::Scroll),
         )
         .padding([0, 16])
@@ -7450,17 +8051,28 @@ fn open_path(path: &Path) -> std::io::Result<std::process::Child> {
 
 fn run_console(log_path: PathBuf, instance: String) -> iced::Result {
     iced::application(
-        move || ConsoleApp {
-            log_path: log_path.clone(),
-            instance: instance.clone(),
-            contents: String::new(),
-            lines: Vec::new(),
-            scroll_y: 0.0,
-            viewport_height: 280.0,
-            viewport_width: 508.0,
-            modified: None,
-            minimize_icon: svg::Handle::from_memory(MINIMIZE_ICON),
-            close_icon: svg::Handle::from_memory(CLOSE_ICON),
+        move || {
+            let contents = std::fs::read_to_string(&log_path).unwrap_or_default();
+            let modified = std::fs::metadata(&log_path)
+                .and_then(|metadata| metadata.modified())
+                .ok();
+            let mut app = ConsoleApp {
+                log_path: log_path.clone(),
+                instance: instance.clone(),
+                contents,
+                lines: Vec::new(),
+                scroll_y: 0.0,
+                viewport_height: 280.0,
+                viewport_width: 508.0,
+                modified,
+                minimize_icon: svg::Handle::from_memory(MINIMIZE_ICON),
+                close_icon: svg::Handle::from_memory(CLOSE_ICON),
+            };
+            app.reflow_lines();
+            app.scroll_y = (app.lines.len() as f32 * CONSOLE_LINE_HEIGHT
+                - app.viewport_height)
+                .max(0.0);
+            app
         },
         ConsoleApp::update,
         ConsoleApp::view,
@@ -7512,12 +8124,8 @@ fn start_console() {
             }
         }
     }
-    let log_path = console_log_path();
-    if let Some(parent) = log_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
     let _ = std::fs::create_dir_all(launcher_temp_dir());
-    append_console_log("Catstrolith started.");
+    let log_path = console_log_path();
 
     if let Ok(executable) = std::env::current_exe() {
         if let Ok(child) = hidden_command(executable)
@@ -7569,6 +8177,7 @@ fn main() -> iced::Result {
             .into_owned();
         return run_console(log, instance);
     }
+    initialize_console_log();
     if load_settings().open_console_on_launch {
         start_console();
     }

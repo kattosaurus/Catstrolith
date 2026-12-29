@@ -298,7 +298,9 @@ impl App {
                 column![
                     heading("Customize your installation"),
                     text("Customize your launcher before even opening it."),
-                    scrollable(options).height(Fill),
+                    scrollable(options)
+                        .height(Fill)
+                        .style(styles::scrollable_style),
                     footer("Continue to installation", Message::Next),
                 ]
                 .spacing(12)
@@ -310,7 +312,13 @@ impl App {
                 });
                 let mut page = column![
                     heading("Installing"),
-                    container(scrollable(logs).anchor_bottom().width(Fill).height(Fill))
+                    container(
+                        scrollable(logs)
+                            .anchor_bottom()
+                            .width(Fill)
+                            .height(Fill)
+                            .style(styles::scrollable_style),
+                    )
                         .padding(12)
                         .height(Fill)
                         .style(styles::library_card),

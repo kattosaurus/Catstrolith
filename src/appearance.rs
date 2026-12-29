@@ -903,3 +903,240 @@ pub fn render_skin_3d(
 
     image::Handle::from_rgba(out_w, out_h, color_buf)
 }
+
+pub const LABY_HISTORY_CACHE_TTL_SECS: u64 = 60;
+const LABY_DEFAULT_RETRY_AFTER_SECS: u64 = 30;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct LabySkinEntry {
+    pub image_hash: String,
+    #[serde(default)]
+    pub slim_skin: bool,
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub first_seen_at: Option<String>,
+    #[serde(default)]
+    pub last_seen_at: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub enum LabyFetchError {
+    RateLimited { retry_after_secs: u64 },
+    Message(String),
+}
+
+impl LabyFetchError {
+    pub fn display_message(&self) -> String {
+        match self {
+            Self::RateLimited { retry_after_secs } => {
+                format!("Rate limited by laby.net. Please try again in {retry_after_secs}s.")
+            }
+            Self::Message(msg) => msg.clone(),
+        }
+    }
+}
+
+pub fn laby_cache_dir() -> PathBuf {
+    skins_dir().join("laby_cache")
+}
+
+pub fn is_valid_image_hash(hash: &str) -> bool {
+    !hash.is_empty()
+        && hash.len() <= 128
+        && hash
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn laby_skin_cache_path(image_hash: &str) -> Option<PathBuf> {
+    if !is_valid_image_hash(image_hash) {
+        return None;
+    }
+    Some(laby_cache_dir().join(format!("{image_hash}.png")))
+}
+
+pub fn load_cached_laby_skin_bytes(image_hash: &str) -> Option<Vec<u8>> {
+    let path = laby_skin_cache_path(image_hash)?;
+    std::fs::read(path).ok().filter(|b| !b.is_empty())
+}
+
+pub fn format_laby_uuid(uuid: &str) -> String {
+    let clean = uuid.trim().to_ascii_lowercase();
+    if clean.len() == 32 && clean.chars().all(|c| c.is_ascii_hexdigit()) {
+        format!(
+            "{}-{}-{}-{}-{}",
+            &clean[0..8],
+            &clean[8..12],
+            &clean[12..16],
+            &clean[16..20],
+            &clean[20..32]
+        )
+    } else {
+        clean
+    }
+}
+
+pub fn laby_profile_url(uuid: &str) -> String {
+    format!("https://laby.net/@{}", format_laby_uuid(uuid))
+}
+
+pub fn format_laby_date(iso: &str) -> String {
+    if let Ok(dt) = DateTime::parse_from_rfc3339(iso) {
+        return dt.with_timezone(&Utc).format("%b %d, %Y").to_string();
+    }
+    iso.split('T').next().unwrap_or(iso).to_string()
+}
+
+pub fn parse_retry_after_secs(value: &str) -> Option<u64> {
+    let trimmed = value.trim();
+    if let Ok(secs) = trimmed.parse::<u64>() {
+        return Some(secs.max(1));
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc2822(trimmed) {
+        let diff = (dt.with_timezone(&Utc) - Utc::now()).num_seconds();
+        return Some(diff.max(1) as u64);
+    }
+    None
+}
+
+fn laby_timestamp_key(iso: Option<&str>) -> i64 {
+    iso.and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .map(|dt| dt.timestamp_millis())
+        .unwrap_or(i64::MIN)
+}
+
+pub async fn fetch_laby_skin_history(uuid: String) -> Result<Vec<LabySkinEntry>, LabyFetchError> {
+    let formatted = format_laby_uuid(&uuid);
+    let url = format!("https://laby.net/api/v3/user/{formatted}/textures");
+
+    let client = reqwest::Client::builder()
+        .user_agent("catstrolith-launcher")
+        .build()
+        .map_err(|e| LabyFetchError::Message(e.to_string()))?;
+
+    let response = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| LabyFetchError::Message(format!("Could not reach laby.net: {e}")))?;
+
+    let status = response.status();
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        let retry_after_secs = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(parse_retry_after_secs)
+            .unwrap_or(LABY_DEFAULT_RETRY_AFTER_SECS);
+        return Err(LabyFetchError::RateLimited { retry_after_secs });
+    }
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Ok(Vec::new());
+    }
+    if !status.is_success() {
+        return Err(LabyFetchError::Message(format!(
+            "Failed to load skin history from laby.net (HTTP {status})."
+        )));
+    }
+
+    let body: serde_json::Value = response
+        .json()
+        .await
+        .map_err(|e| LabyFetchError::Message(format!("Invalid response from laby.net: {e}")))?;
+
+    let mut entries: Vec<LabySkinEntry> = match body.get("SKIN") {
+        Some(value) => serde_json::from_value(value.clone()).map_err(|e| {
+            LabyFetchError::Message(format!("Could not parse skin history from laby.net: {e}"))
+        })?,
+        None => Vec::new(),
+    };
+
+    entries.retain(|e| is_valid_image_hash(&e.image_hash));
+    entries.sort_by(|a, b| {
+        let ta = laby_timestamp_key(a.last_seen_at.as_deref());
+        let tb = laby_timestamp_key(b.last_seen_at.as_deref());
+        tb.cmp(&ta)
+            .then_with(|| b.last_seen_at.cmp(&a.last_seen_at))
+            .then_with(|| b.active.cmp(&a.active))
+    });
+
+    Ok(entries)
+}
+
+pub async fn fetch_laby_skin_texture(image_hash: String) -> Result<Vec<u8>, String> {
+    let cache_path = laby_skin_cache_path(&image_hash)
+        .ok_or_else(|| "Invalid skin texture hash.".to_string())?;
+
+    if let Ok(bytes) = std::fs::read(&cache_path) {
+        if !bytes.is_empty() {
+            return Ok(bytes);
+        }
+    }
+
+    let url = format!("https://laby.net/texture/{image_hash}.png");
+    let client = reqwest::Client::builder()
+        .user_agent("catstrolith-launcher")
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let response = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("Could not download skin texture: {e}"))?;
+
+    if !response.status().is_success() {
+        return Err(format!(
+            "Failed to download skin texture (HTTP {}).",
+            response.status()
+        ));
+    }
+
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|e| e.to_string())?
+        .to_vec();
+
+    if let Some(parent) = cache_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(&cache_path, &bytes);
+
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_retry_after_seconds() {
+        assert_eq!(parse_retry_after_secs("45"), Some(45));
+        assert_eq!(parse_retry_after_secs("0"), Some(1));
+        assert_eq!(parse_retry_after_secs("invalid"), None);
+    }
+
+    #[test]
+    fn valid_image_hash_rejects_traversal() {
+        assert!(is_valid_image_hash("abc123DEF456_789-0"));
+        assert!(!is_valid_image_hash(""));
+        assert!(!is_valid_image_hash("../secret"));
+        assert!(!is_valid_image_hash("a/b"));
+        assert!(!is_valid_image_hash("a\\b"));
+    }
+
+    #[test]
+    fn formats_undashed_uuid() {
+        assert_eq!(
+            format_laby_uuid("069a79f444e94726a5befca90e38aaf5"),
+            "069a79f4-44e9-4726-a5be-fca90e38aaf5"
+        );
+        assert_eq!(
+            format_laby_uuid("069a79f4-44e9-4726-a5be-fca90e38aaf5"),
+            "069a79f4-44e9-4726-a5be-fca90e38aaf5"
+        );
+    }
+}

@@ -11,3 +11,4 @@ proxy/curseforge.env
 .DS_Store
 Thumbs.db
 /tmp
+gravel.properties
