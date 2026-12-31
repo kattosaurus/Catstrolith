@@ -6,9 +6,14 @@ fn main() {
     let release_id = std::env::var("CATSTROLITH_RELEASE_ID")
         .unwrap_or_else(|_| std::env::var("CARGO_PKG_VERSION").expect("CARGO_PKG_VERSION missing"));
     let is_version = release_id.split('.').count() == 3
-        && release_id.split('.').all(|part| part.parse::<u32>().is_ok());
+        && release_id
+            .split('.')
+            .all(|part| part.parse::<u32>().is_ok());
     let is_date = chrono::NaiveDate::parse_from_str(&release_id, "%d.%m.%Y").is_ok();
-    assert!(is_version || is_date, "CATSTROLITH_RELEASE_ID must use YY.VV.V or DD.MM.YYYY");
+    assert!(
+        is_version || is_date,
+        "CATSTROLITH_RELEASE_ID must use YY.VV.V or DD.MM.YYYY"
+    );
     println!("cargo:rustc-env=CATSTROLITH_RELEASE_ID={release_id}");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let out_dir = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR missing"));

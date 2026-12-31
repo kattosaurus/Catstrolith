@@ -10,8 +10,8 @@ use iced::animation::{Animation, Easing};
 use iced::time::Instant;
 use iced::widget::text::Wrapping;
 use iced::widget::{
-    Space, button, column, container, float, image, mouse_area, opaque, pick_list, row,
-    scrollable, stack, svg, text, text_input, toggler, tooltip,
+    Space, button, column, container, float, image, mouse_area, opaque, pick_list, row, scrollable,
+    stack, svg, text, text_input, toggler, tooltip,
 };
 use iced::{
     Bottom, Center, Color, ContentFit, Element, Fill, Left, Length, Padding, Radians, Right,
@@ -65,7 +65,9 @@ fn localize(message: &str) -> String {
         let mut parts = Vec::new();
         let mut rest = template.as_str();
         while let Some(open) = rest.find('{') {
-            let Some(close_rel) = rest[open..].find('}') else { break };
+            let Some(close_rel) = rest[open..].find('}') else {
+                break;
+            };
             let close = open + close_rel;
             parts.push((rest[..open].to_owned(), rest[open + 1..close].to_owned()));
             rest = &rest[close + 1..];
@@ -90,13 +92,20 @@ fn localize(message: &str) -> String {
                 .find(|prefix| !prefix.is_empty());
             let value_end = next_prefix
                 .and_then(|prefix| remaining.find(prefix))
-                .or_else(|| (!suffix.is_empty()).then(|| remaining.rfind(suffix)).flatten())
+                .or_else(|| {
+                    (!suffix.is_empty())
+                        .then(|| remaining.rfind(suffix))
+                        .flatten()
+                })
                 .unwrap_or(remaining.len());
             values.push((name.clone(), remaining[..value_end].to_owned()));
             remaining = &remaining[value_end..];
         }
         if matched && remaining == suffix {
-            let values = values.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect::<Vec<_>>();
+            let values = values
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_str()))
+                .collect::<Vec<_>>();
             return langf(source_key, &values);
         }
     }
@@ -107,6 +116,7 @@ const INSTANCE_ICON: &[u8] = include_bytes!("../assets/instance_inverted.png");
 const DEFAULT_INSTANCE_ICON: &[u8] = include_bytes!("../assets/pack.png");
 const APPEARANCE_ICON: &[u8] = include_bytes!("../assets/appareance.png");
 const APP_ICON: &[u8] = include_bytes!("../assets/icon.png");
+const MICROSOFT_ICON: &[u8] = include_bytes!("../assets/microsoft.svg");
 const MINIMIZE_ICON: &[u8] = include_bytes!("../assets/window/minimize.svg");
 const MAXIMIZE_ICON: &[u8] = include_bytes!("../assets/window/maximize.svg");
 const CLOSE_ICON: &[u8] = include_bytes!("../assets/window/close.svg");
@@ -117,8 +127,6 @@ const FABRIC_API_PROJECT_ID: &str = "P7dR8mSH";
 const MICROSOFT_CLIENT_ID: &str = "59544aa8-b37a-46ea-81a1-7ecb58edd66c";
 const MICROSOFT_SCOPE: &str = "XboxLive.signin offline_access";
 const MICROSOFT_TOKEN_URL: &str = "https://login.microsoftonline.com/consumers/oauth2/v2.0/token";
-
-
 
 static MINECRAFT_EXITED: AtomicBool = AtomicBool::new(false);
 
@@ -173,7 +181,6 @@ impl<T: Clone + PartialEq> Presence<T> {
     }
 }
 
-
 struct CardAnim {
     hover: Animation<bool>,
     presence: Animation<bool>,
@@ -220,7 +227,6 @@ struct App {
     accounts: Vec<Account>,
     active_account: Option<usize>,
     account_menu: bool,
-    account_name: String,
     instances: Vec<Instance>,
     instance_icons: HashMap<String, image::Handle>,
     recent_instances: Vec<String>,
@@ -248,12 +254,20 @@ struct App {
     status: String,
     mod_search_query: String,
     mod_project_type: mod_browser::ProjectType,
+    mod_distributor: mod_browser::Source,
     mod_target_instance: Option<String>,
     discover_installed_view: bool,
+    discover_filters_open: bool,
+    discover_filters_anim: Animation<bool>,
+    quick_play_collapsed: bool,
+    smooth_scrolls: HashMap<&'static str, SmoothScroll>,
+    scroll_offsets: HashMap<&'static str, f32>,
+    native_scroll_input: bool,
     mod_search_results: Vec<mod_browser::Project>,
     mod_update_keys: std::collections::HashSet<String>,
     mod_installed_files: HashMap<String, String>,
     mod_icon_cache: HashMap<String, image::Handle>,
+    installed_mod_display_cache: HashMap<String, InstalledModDisplay>,
     mod_search_loading: bool,
     mod_search_error: String,
     mod_installing: Option<String>,
@@ -262,11 +276,10 @@ struct App {
     fabric_api_installed: bool,
     launch_started: Option<Instant>,
     launch_progress: Option<Arc<Mutex<LaunchProgress>>>,
+    launch_cancel: Option<Arc<AtomicBool>>,
     main_window: Option<window::Id>,
     launch_popup: Option<window::Id>,
-    progress_started: Option<Instant>,
-    progress_state: Option<Arc<Mutex<OperationProgress>>>,
-    progress_popup: Option<window::Id>,
+    progress_popups: HashMap<window::Id, ProgressWindow>,
     version_picker_popup: Option<window::Id>,
     version_picker: Option<VersionPickerState>,
     #[cfg(windows)]
@@ -279,8 +292,8 @@ struct App {
     tray_exit_id: Option<tray_icon::menu::MenuId>,
     device_prompt: Option<String>,
     player_head: Option<image::Handle>,
+    account_heads: HashMap<String, image::Handle>,
 
-    
     appearance: appearance::AppearanceData,
     active_skin_texture: appearance::SkinTexture,
     skin_preview_big: image::Handle,
@@ -302,10 +315,8 @@ struct App {
     laby_skin_previews: HashMap<String, image::Handle>,
     laby_texture_loading: std::collections::HashSet<String>,
 
-    
     window_size: Size,
 
-    
     now: Instant,
     sidebar_anim: Animation<bool>,
     content_anim: Animation<bool>,
@@ -323,6 +334,142 @@ struct App {
     search_started: Instant,
 }
 
+#[derive(Clone)]
+struct InstalledModDisplay {
+    name: String,
+    icon: Option<image::Handle>,
+}
+
+struct SmoothScroll {
+    id: iced::widget::Id,
+    current: f32,
+    target: f32,
+    last_tick: Instant,
+}
+
+fn installed_mod_display(path: &Path) -> InstalledModDisplay {
+    let fallback = path
+        .file_stem()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Unknown mod".into());
+    let mut display = InstalledModDisplay {
+        name: fallback.clone(),
+        icon: None,
+    };
+    let Ok(file) = std::fs::File::open(path) else {
+        return display;
+    };
+    let Ok(mut archive) = zip::ZipArchive::new(file) else {
+        return display;
+    };
+    let mut icon_path = None;
+    for metadata_path in ["fabric.mod.json", "quilt.mod.json", "mcmod.info"] {
+        let Ok(mut entry) = archive.by_name(metadata_path) else {
+            continue;
+        };
+        if entry.size() > 1024 * 1024 {
+            continue;
+        }
+        let Ok(value) = serde_json::from_reader::<_, serde_json::Value>(&mut entry) else {
+            continue;
+        };
+        let metadata = if metadata_path == "quilt.mod.json" {
+            value
+                .get("quilt_loader")
+                .and_then(|v| v.get("metadata"))
+                .unwrap_or(&value)
+        } else if metadata_path == "mcmod.info" {
+            value
+                .as_array()
+                .and_then(|items| items.first())
+                .unwrap_or(&value)
+        } else {
+            &value
+        };
+        if let Some(name) = metadata
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .filter(|name| !name.trim().is_empty())
+        {
+            display.name = name.to_owned();
+        }
+        icon_path = metadata
+            .get("icon")
+            .and_then(|icon| {
+                icon.as_str()
+                    .or_else(|| icon.get("file").and_then(serde_json::Value::as_str))
+            })
+            .map(str::to_owned)
+            .or_else(|| {
+                metadata
+                    .get("logoFile")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+            });
+        if icon_path.is_some() || display.name != fallback {
+            break;
+        }
+    }
+    if display.name == fallback {
+        if let Ok(mut entry) = archive.by_name("META-INF/mods.toml") {
+            if entry.size() <= 1024 * 1024 {
+                let mut contents = String::new();
+                if std::io::Read::read_to_string(&mut entry, &mut contents).is_ok() {
+                    for line in contents.lines() {
+                        if let Some((key, value)) = line.split_once('=') {
+                            let value = value.trim().trim_matches('"').trim();
+                            match key.trim() {
+                                "displayName" if !value.is_empty() => display.name = value.to_owned(),
+                                "logoFile" if !value.is_empty() => icon_path = Some(value.to_owned()),
+                                _ => {}
+                            }
+                            if display.name != fallback && icon_path.is_some() {
+                                break;
+                                }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(icon_path) = icon_path {
+        if let Ok(mut entry) = archive.by_name(&icon_path) {
+            if entry.size() <= 4 * 1024 * 1024 {
+                let mut bytes = Vec::with_capacity(entry.size() as usize);
+                if std::io::Read::read_to_end(&mut entry, &mut bytes).is_ok()
+                    && ::image::load_from_memory(&bytes).is_ok()
+                {
+                    display.icon = Some(image::Handle::from_bytes(bytes));
+                }
+            }
+        }
+    }
+    display
+}
+
+fn installed_mod_display_cache(instance_name: &str) -> HashMap<String, InstalledModDisplay> {
+    std::fs::read_dir(app_instance_dir(instance_name).join("mods"))
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if !path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("jar"))
+            {
+                return None;
+            }
+            Some((
+                path.file_name()?.to_string_lossy().into_owned(),
+                installed_mod_display(&path),
+            ))
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone)]
 struct LaunchProgress {
     step: usize,
@@ -338,6 +485,11 @@ struct OperationProgress {
     indeterminate: bool,
 }
 
+struct ProgressWindow {
+    started: Instant,
+    state: Arc<Mutex<OperationProgress>>,
+}
+
 #[derive(Debug, Clone)]
 struct VersionPickerState {
     project: mod_browser::Project,
@@ -350,7 +502,12 @@ struct VersionPickerState {
     error: String,
 }
 
-fn set_op_progress(progress: &Arc<Mutex<OperationProgress>>, step: usize, total: usize, label: &str) {
+fn set_op_progress(
+    progress: &Arc<Mutex<OperationProgress>>,
+    step: usize,
+    total: usize,
+    label: &str,
+) {
     if let Ok(mut current) = progress.lock() {
         current.total_steps = total.max(1);
         current.step = step.min(current.total_steps);
@@ -399,7 +556,11 @@ fn remove_dir_with_progress(
     for entry in std::fs::read_dir(path).map_err(|error| error.to_string())? {
         let entry = entry.map_err(|error| error.to_string())?;
         let entry_path = entry.path();
-        if entry.file_type().map_err(|error| error.to_string())?.is_dir() {
+        if entry
+            .file_type()
+            .map_err(|error| error.to_string())?
+            .is_dir()
+        {
             remove_dir_with_progress(&entry_path, removed, total, progress)?;
         } else {
             std::fs::remove_file(&entry_path).map_err(|error| error.to_string())?;
@@ -430,6 +591,7 @@ const LAUNCH_STEPS: [&str; 12] = [
     "Creating custom minecraft.jar",
     "Analyzing mods for Fractureiser",
 ];
+const LAUNCH_CANCELLED: &str = "Launch cancelled.";
 
 fn set_launch_progress(progress: &Arc<Mutex<LaunchProgress>>, step: usize) {
     if let Ok(mut current) = progress.lock() {
@@ -468,7 +630,10 @@ impl std::fmt::Debug for Account {
             .field("kind", &self.kind)
             .field("uuid", &self.uuid)
             .field("token", &self.token.as_ref().map(|_| "<redacted>"))
-            .field("refresh_token", &self.refresh_token.as_ref().map(|_| "<redacted>"))
+            .field(
+                "refresh_token",
+                &self.refresh_token.as_ref().map(|_| "<redacted>"),
+            )
             .finish()
     }
 }
@@ -582,8 +747,6 @@ fn save_accounts_strict(accounts: &[Account]) -> Result<(), String> {
     let bytes = serde_json::to_vec(accounts).map_err(|error| error.to_string())?;
     secure_store::write_secret(&accounts_path(), &bytes)
 }
-
-
 
 fn load_accounts() -> Result<Vec<Account>, String> {
     load_accounts_from(&accounts_path(), &legacy_accounts_path())
@@ -734,7 +897,9 @@ fn compress_old_console_logs(current_log: &Path) {
     for entry in entries.flatten() {
         let path = entry.path();
         if path == current_log
-            || !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("log"))
+            || !path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("log"))
             || !path.is_file()
         {
             continue;
@@ -745,7 +910,10 @@ fn compress_old_console_logs(current_log: &Path) {
         let mut archive_path = path.with_extension("zip");
         let mut suffix = 2u32;
         while archive_path.exists() {
-            let stem = path.file_stem().and_then(|name| name.to_str()).unwrap_or("log");
+            let stem = path
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .unwrap_or("log");
             archive_path = logs_dir.join(format!("{stem}.{suffix}.zip"));
             suffix = suffix.saturating_add(1);
         }
@@ -801,7 +969,6 @@ fn append_console_log(line: &str) {
     append_log_line(&console_log_path(), line);
 }
 
-
 fn hidden_command<S: AsRef<std::ffi::OsStr>>(program: S) -> std::process::Command {
     let mut command = std::process::Command::new(program);
     #[cfg(windows)]
@@ -841,7 +1008,11 @@ fn parse_release_id(value: &str) -> Option<ReleaseId> {
     if let Ok(date) = chrono::NaiveDate::parse_from_str(value, "%d.%m.%Y") {
         return Some(ReleaseId::Date(date));
     }
-    let parts = value.split('.').map(str::parse::<u32>).collect::<Result<Vec<_>, _>>().ok()?;
+    let parts = value
+        .split('.')
+        .map(str::parse::<u32>)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
     (parts.len() == 3).then(|| ReleaseId::Version(parts[0], parts[1], parts[2]))
 }
 
@@ -900,10 +1071,7 @@ async fn find_latest_release(client: &reqwest::Client) -> Result<Option<Versione
     {
         if response.status().is_success() {
             let text = response.text().await.unwrap_or_default();
-            let name = text
-                .lines()
-                .map(str::trim)
-                .find(|line| !line.is_empty());
+            let name = text.lines().map(str::trim).find(|line| !line.is_empty());
             if let Some(release) = name.and_then(parse_release_file_name) {
                 return Ok(Some(release));
             }
@@ -979,13 +1147,16 @@ async fn check_for_launcher_update_with_progress(
 
     let current_id = local_release_id();
     let needs_download = !target.is_file()
-        || current_id.as_ref().is_none_or(|local| match (&remote.id, local) {
-            (ReleaseId::Date(remote), ReleaseId::Date(local)) => remote > local,
-            (ReleaseId::Version(remote_y, remote_v, remote_p), ReleaseId::Version(local_y, local_v, local_p)) => {
-                (remote_y, remote_v, remote_p) > (local_y, local_v, local_p)
-            }
-            _ => true,
-        });
+        || current_id
+            .as_ref()
+            .is_none_or(|local| match (&remote.id, local) {
+                (ReleaseId::Date(remote), ReleaseId::Date(local)) => remote > local,
+                (
+                    ReleaseId::Version(remote_y, remote_v, remote_p),
+                    ReleaseId::Version(local_y, local_v, local_p),
+                ) => (remote_y, remote_v, remote_p) > (local_y, local_v, local_p),
+                _ => true,
+            });
     if needs_download {
         if let Some(p) = &progress {
             set_op_progress(p, 15, 100, "Downloading Launcher Update");
@@ -1024,8 +1195,11 @@ async fn check_for_launcher_update_with_progress(
             std::fs::rename(&target, &backup).map_err(|error| error.to_string())?;
         }
         std::fs::rename(&staging, &target).map_err(|error| error.to_string())?;
-        std::fs::write(launcher_binaries_dir().join("Catstrolith.version"), remote.id.to_string())
-            .map_err(|error| error.to_string())?;
+        std::fs::write(
+            launcher_binaries_dir().join("Catstrolith.version"),
+            remote.id.to_string(),
+        )
+        .map_err(|error| error.to_string())?;
         if let Some(p) = &progress {
             set_op_progress(p, 100, 100, "Downloading Updates");
         }
@@ -1190,17 +1364,40 @@ fn open_mod_page(url: &str) -> Result<(), String> {
         .arg(parsed.as_str())
         .spawn();
     #[cfg(target_os = "macos")]
-    let result = hidden_command("open")
-        .arg(parsed.as_str())
-        .spawn();
+    let result = hidden_command("open").arg(parsed.as_str()).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
-    let result = hidden_command("xdg-open")
-        .arg(parsed.as_str())
-        .spawn();
+    let result = hidden_command("xdg-open").arg(parsed.as_str()).spawn();
 
     result
         .map(|_| ())
         .map_err(|error| format!("Could not open the mod page: {error}"))
+}
+
+fn open_microsoft_verification_page(url: &str) -> Result<(), String> {
+    let parsed = reqwest::Url::parse(url).map_err(|error| error.to_string())?;
+    let host = parsed.host_str().unwrap_or_default();
+    if parsed.scheme() != "https"
+        || !(host == "microsoft.com"
+            || host.ends_with(".microsoft.com")
+            || host == "live.com"
+            || host.ends_with(".live.com"))
+    {
+        return Err("Microsoft returned an invalid sign-in URL.".into());
+    }
+
+    #[cfg(target_os = "windows")]
+    let result = hidden_command("rundll32.exe")
+        .arg("url.dll,FileProtocolHandler")
+        .arg(parsed.as_str())
+        .spawn();
+    #[cfg(target_os = "macos")]
+    let result = hidden_command("open").arg(parsed.as_str()).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let result = hidden_command("xdg-open").arg(parsed.as_str()).spawn();
+
+    result
+        .map(|_| ())
+        .map_err(|error| format!("Could not open Microsoft sign-in: {error}"))
 }
 
 fn open_laby_profile(uuid: &str) -> Result<(), String> {
@@ -1217,13 +1414,9 @@ fn open_laby_profile(uuid: &str) -> Result<(), String> {
         .arg(parsed.as_str())
         .spawn();
     #[cfg(target_os = "macos")]
-    let result = hidden_command("open")
-        .arg(parsed.as_str())
-        .spawn();
+    let result = hidden_command("open").arg(parsed.as_str()).spawn();
     #[cfg(all(unix, not(target_os = "macos")))]
-    let result = hidden_command("xdg-open")
-        .arg(parsed.as_str())
-        .spawn();
+    let result = hidden_command("xdg-open").arg(parsed.as_str()).spawn();
 
     result
         .map(|_| ())
@@ -1233,8 +1426,6 @@ fn open_laby_profile(uuid: &str) -> Result<(), String> {
 fn load_json<T: Serialize + for<'a> Deserialize<'a>>(name: &str) -> Vec<T> {
     load_json_value(name, Vec::new())
 }
-
-
 
 fn load_json_value<T: Serialize + for<'a> Deserialize<'a>>(name: &str, default: T) -> T {
     let private = launcher_dir().join(name);
@@ -1255,8 +1446,6 @@ fn load_json_value<T: Serialize + for<'a> Deserialize<'a>>(name: &str, default: 
     let _ = std::fs::remove_file(&legacy);
     value
 }
-
-
 
 fn save_json<T: Serialize>(name: &str, value: &T) {
     let dir = launcher_dir();
@@ -1307,8 +1496,6 @@ async fn begin_microsoft_login() -> Result<DeviceCode, String> {
     })
 }
 
-
-
 async fn post_json(
     client: &reqwest::Client,
     url: &str,
@@ -1348,8 +1535,6 @@ fn minecraft_error(status: reqwest::StatusCode, body: &serde_json::Value) -> Str
         format!("Minecraft login failed (HTTP {status}): {message}")
     }
 }
-
-
 
 async fn minecraft_login(
     client: &reqwest::Client,
@@ -1477,8 +1662,6 @@ async fn finish_microsoft_login(device: DeviceCode) -> Result<Account, String> {
         refresh_token,
     })
 }
-
-
 
 async fn refresh_microsoft_account(account: Account) -> Result<Account, String> {
     let Some(refresh) = account.refresh_token.clone() else {
@@ -1672,13 +1855,15 @@ fn sync_instance_file_before_launch(
             std::fs::copy(shared, local).map_err(|error| error.to_string())?;
         }
     } else if local.is_file() {
-        
         std::fs::copy(local, shared).map_err(|error| error.to_string())?;
     } else {
         let instances_dir = instances_dir();
         if instances_dir.is_dir() {
             for entry in std::fs::read_dir(instances_dir).map_err(|error| error.to_string())? {
-                let source = entry.map_err(|error| error.to_string())?.path().join(file_name);
+                let source = entry
+                    .map_err(|error| error.to_string())?
+                    .path()
+                    .join(file_name);
                 if source.is_file() {
                     std::fs::copy(&source, &shared).map_err(|error| error.to_string())?;
                     std::fs::copy(&shared, &local).map_err(|error| error.to_string())?;
@@ -1711,8 +1896,7 @@ fn sync_instance_file_after_exit(
         let entry = entry.map_err(|error| error.to_string())?;
         let target = entry.path();
         if target.is_dir() && target != game_dir.as_path() {
-            std::fs::copy(&shared, target.join(file_name))
-                .map_err(|error| error.to_string())?;
+            std::fs::copy(&shared, target.join(file_name)).map_err(|error| error.to_string())?;
         }
     }
     Ok(())
@@ -1727,15 +1911,250 @@ fn forge_install_version(minecraft_version: &str, forge_version: &str) -> String
     }
 }
 
+/// Installs the 1.8.9 Forge profile directly because its installer does not
+/// support the command line client-install option used by newer Forge builds.
+fn install_legacy_forge_189(minecraft_dir: &Path, forge_version: &str) -> Result<String, String> {
+    let loader_version = forge_install_version("1.8.9", forge_version);
+    mc_launcher_core::launcher::Launcher::new(minecraft_dir)
+        .install(mc_launcher_core::install::InstallRequest::vanilla("1.8.9"))
+        .map_err(|error| error.to_string())?;
 
+    let installer_url = mc_launcher_core::loader::forge::installer_url(&loader_version);
+    let installer_path = minecraft_dir
+        .join("versions")
+        .join(".installers")
+        .join(format!("forge-{loader_version}-installer.jar"));
+    if let Some(parent) = installer_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    if !installer_path.is_file() {
+        let response = reqwest::blocking::get(&installer_url)
+            .and_then(reqwest::blocking::Response::error_for_status)
+            .map_err(|error| format!("Could not download Forge installer: {error}"))?;
+        let bytes = response
+            .bytes()
+            .map_err(|error| format!("Could not read Forge installer: {error}"))?;
+        std::fs::write(&installer_path, &bytes).map_err(|error| error.to_string())?;
+    }
+
+    let mut archive = zip::ZipArchive::new(
+        std::fs::File::open(&installer_path).map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| format!("Invalid Forge installer archive: {error}"))?;
+    let profile: serde_json::Value = {
+        let mut entry = archive
+            .by_name("install_profile.json")
+            .map_err(|error| format!("Forge installer has no install_profile.json: {error}"))?;
+        serde_json::from_reader(&mut entry)
+            .map_err(|error| format!("Invalid Forge install profile: {error}"))?
+    };
+    let target = profile["install"]["target"]
+        .as_str()
+        .ok_or("Forge install profile is missing install.target")?
+        .to_string();
+    let file_path = profile["install"]["filePath"]
+        .as_str()
+        .ok_or("Forge install profile is missing install.filePath")?;
+    let maven_path = profile["install"]["path"]
+        .as_str()
+        .ok_or("Forge install profile is missing install.path")?;
+    let mut version_info = profile
+        .get("versionInfo")
+        .and_then(serde_json::Value::as_object)
+        .cloned()
+        .map(serde_json::Value::Object)
+        .ok_or("Forge install profile is missing versionInfo")?;
+    version_info["id"] = serde_json::Value::String(target.clone());
+
+    let destination = minecraft_dir
+        .join("libraries")
+        .join(maven_coordinate_path(maven_path)?);
+    if let Some(parent) = destination.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    let mut entry = archive
+        .by_name(file_path)
+        .map_err(|error| format!("Forge installer is missing {file_path}: {error}"))?;
+    let mut output = std::fs::File::create(destination).map_err(|error| error.to_string())?;
+    std::io::copy(&mut entry, &mut output).map_err(|error| error.to_string())?;
+
+    let client = reqwest::blocking::Client::new();
+    for library in version_info["libraries"]
+        .as_array()
+        .ok_or("Forge versionInfo is missing libraries")?
+    {
+        if library
+            .get("clientreq")
+            .and_then(serde_json::Value::as_bool)
+            == Some(false)
+        {
+            continue;
+        }
+        let coordinate = library["name"]
+            .as_str()
+            .ok_or("Forge library is missing its Maven coordinate")?;
+        let relative = maven_coordinate_path(coordinate)?;
+        let destination = minecraft_dir.join("libraries").join(&relative);
+        if destination.is_file() {
+            continue;
+        }
+        if let Some(parent) = destination.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        let repository = library["url"]
+            .as_str()
+            .unwrap_or("https://libraries.minecraft.net/");
+        let repository = repository
+            .strip_prefix("http://")
+            .map(|rest| format!("https://{rest}"))
+            .unwrap_or_else(|| repository.to_string());
+        let response = client
+            .get(format!("{}/{relative}", repository.trim_end_matches('/')))
+            .send()
+            .and_then(reqwest::blocking::Response::error_for_status)
+            .map_err(|error| format!("Could not download Forge library {coordinate}: {error}"))?;
+        let bytes = response
+            .bytes()
+            .map_err(|error| format!("Could not read Forge library {coordinate}: {error}"))?;
+        std::fs::write(destination, &bytes).map_err(|error| error.to_string())?;
+    }
+
+    let version_dir = minecraft_dir.join("versions").join(&target);
+    std::fs::create_dir_all(&version_dir).map_err(|error| error.to_string())?;
+    std::fs::write(
+        version_dir.join(format!("{target}.json")),
+        serde_json::to_vec_pretty(&version_info).map_err(|error| error.to_string())?,
+    )
+    .map_err(|error| error.to_string())?;
+
+    // The manual installer writes the profile and libraries but does not run
+    // Forge's installer post-processing. Install the merged version files so
+    // LWJGL and the other native archives are extracted for this profile.
+    let launcher = mc_launcher_core::launcher::Launcher::new(minecraft_dir);
+    let version = launcher
+        .load_version(&target)
+        .map_err(|error| error.to_string())?;
+    let mut reporter = |_event: mc_launcher_core::progress::ProgressEvent| {};
+    mc_launcher_core::install::client::install_version_files(
+        &version,
+        minecraft_dir,
+        &mut reporter,
+    )
+    .map_err(|error| format!("Could not install Forge client files: {error}"))?;
+    Ok(target)
+}
+
+fn maven_coordinate_path(coordinate: &str) -> Result<String, String> {
+    let mut parts = coordinate.split(':');
+    let group = parts.next().ok_or("Invalid Maven coordinate")?;
+    let artifact = parts.next().ok_or("Invalid Maven coordinate")?;
+    let version = parts.next().ok_or("Invalid Maven coordinate")?;
+    let classifier = parts.next();
+    if parts.next().is_some() || group.is_empty() || artifact.is_empty() || version.is_empty() {
+        return Err(format!("Invalid Maven coordinate: {coordinate}"));
+    }
+    let filename = match classifier {
+        Some(classifier) if !classifier.is_empty() => {
+            format!("{artifact}-{version}-{classifier}.jar")
+        }
+        _ => format!("{artifact}-{version}.jar"),
+    };
+    Ok(format!(
+        "{}/{}/{version}/{filename}",
+        group.replace('.', "/"),
+        artifact
+    ))
+}
+
+/// Runs supported Forge installers from a writable directory. Newer installers
+/// perform their own profile and processor installation through this CLI route.
+fn install_forge_with_cli(
+    minecraft_dir: &Path,
+    minecraft_version: &str,
+    forge_version: &str,
+) -> Result<String, String> {
+    use mc_launcher_core::progress::ProgressEvent;
+
+    let loader_version = forge_install_version(minecraft_version, forge_version);
+    let launcher = mc_launcher_core::launcher::Launcher::new(minecraft_dir);
+    launcher
+        .install(mc_launcher_core::install::InstallRequest::vanilla(
+            minecraft_version,
+        ))
+        .map_err(|error| error.to_string())?;
+    let installer_path = minecraft_dir
+        .join("versions")
+        .join(".installers")
+        .join(format!("forge-{loader_version}-installer.jar"));
+    if let Some(parent) = installer_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    if !installer_path.is_file() {
+        let response = reqwest::blocking::get(mc_launcher_core::loader::forge::installer_url(
+            &loader_version,
+        ))
+        .and_then(reqwest::blocking::Response::error_for_status)
+        .map_err(|error| format!("Could not download Forge installer: {error}"))?;
+        let bytes = response.bytes().map_err(|error| error.to_string())?;
+        std::fs::write(&installer_path, &bytes).map_err(|error| error.to_string())?;
+    }
+    let output = hidden_command("java")
+        .arg("-jar")
+        .arg(&installer_path)
+        .arg("--installClient")
+        .arg(minecraft_dir)
+        .current_dir(minecraft_dir)
+        .output()
+        .map_err(|error| format!("Could not start the Forge installer: {error}"))?;
+    if !output.status.success() {
+        let installer_output = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let lower_output = installer_output.to_ascii_lowercase();
+        let unsupported_install_option = lower_output.contains("not a recognized option")
+            || lower_output.contains("unrecognized option")
+            || lower_output.contains("unknown option");
+        if minecraft_version == "1.8.9" && unsupported_install_option {
+            return install_legacy_forge_189(minecraft_dir, forge_version);
+        }
+        return Err(format!(
+            "Forge installer exited with status {}{}",
+            output.status,
+            if installer_output.trim().is_empty() {
+                String::new()
+            } else {
+                format!("\n{installer_output}")
+            }
+        ));
+    }
+    let version_id = mc_launcher_core::loader::forge::forge_installed_version_id(&loader_version)
+        .map_err(|error| error.to_string())?;
+    let version = launcher
+        .load_version(&version_id)
+        .map_err(|error| error.to_string())?;
+    let mut reporter = |_event: ProgressEvent| {};
+    mc_launcher_core::install::client::install_version_files(
+        &version,
+        minecraft_dir,
+        &mut reporter,
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(version_id)
+}
 
 async fn launch_with_refresh(
     instance: Instance,
     account: Account,
     settings: LauncherSettings,
     progress: Arc<Mutex<LaunchProgress>>,
+    cancel: Arc<AtomicBool>,
 ) -> Result<(String, Account, String), String> {
     let instance_name = instance.name.clone();
+    if cancel.load(Ordering::SeqCst) {
+        return Err(LAUNCH_CANCELLED.into());
+    }
     set_launch_progress(&progress, 0);
     let account = if account.kind == "Microsoft" {
         set_launch_progress(&progress, 1);
@@ -1744,7 +2163,10 @@ async fn launch_with_refresh(
         set_launch_progress(&progress, 1);
         account
     };
-    let message = launch_instance(instance, account.clone(), settings, progress).await?;
+    if cancel.load(Ordering::SeqCst) {
+        return Err(LAUNCH_CANCELLED.into());
+    }
+    let message = launch_instance(instance, account.clone(), settings, progress, cancel).await?;
     Ok((message, account, instance_name))
 }
 
@@ -1753,7 +2175,7 @@ fn ensure_forge_launcher_profile(minecraft_dir: &Path) -> Result<(), String> {
     let microsoft_store_profiles = minecraft_dir.join("launcher_profiles_microsoft_store.json");
     if !launcher_profiles.exists() && !microsoft_store_profiles.exists() {
         std::fs::create_dir_all(minecraft_dir).map_err(|error| error.to_string())?;
-        
+
         std::fs::write(&launcher_profiles, r#"{"profiles":{}}"#).map_err(|error| {
             format!("Could not prepare a Minecraft launcher profile for Forge: {error}")
         })?;
@@ -1806,13 +2228,8 @@ fn stash_loader_installers(minecraft_dir: &Path) {
 }
 
 fn scan_fractureiser_mods(mods_dir: &Path) -> Result<Vec<String>, String> {
-    const KNOWN_INDICATORS: [&str; 5] = [
-        ".ref",
-        "client.jar",
-        "lib.dll",
-        "libWebGL64.jar",
-        "run.bat",
-    ];
+    const KNOWN_INDICATORS: [&str; 5] =
+        [".ref", "client.jar", "lib.dll", "libWebGL64.jar", "run.bat"];
     let entries = match std::fs::read_dir(mods_dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -1836,9 +2253,13 @@ async fn launch_instance(
     account: Account,
     settings: LauncherSettings,
     progress: Arc<Mutex<LaunchProgress>>,
+    cancel: Arc<AtomicBool>,
 ) -> Result<String, String> {
     tokio::task::spawn_blocking(move || -> Result<String, String> {
         use mc_launcher_core::prelude::*;
+        if cancel.load(Ordering::SeqCst) {
+            return Err(LAUNCH_CANCELLED.into());
+        }
         let minecraft_dir = data_dir().join("minecraft");
         let game_dir = app_instance_dir(&instance.name);
         std::fs::create_dir_all(&game_dir).map_err(|e| e.to_string())?;
@@ -1854,6 +2275,18 @@ async fn launch_instance(
         
         
         let install_result = (|| -> std::result::Result<_, String> {
+        if instance.loader == "Forge" && instance.version == "1.8.9" {
+            let version_id = install_legacy_forge_189(&minecraft_dir, &instance.loader_version)?;
+            return Ok(mc_launcher_core::install::InstallResult { version_id });
+        }
+        if instance.loader == "Forge" {
+            let version_id = install_forge_with_cli(
+                &minecraft_dir,
+                &instance.version,
+                &instance.loader_version,
+            )?;
+            return Ok(mc_launcher_core::install::InstallResult { version_id });
+        }
         let mut attempts = 0;
         loop {
             let java_policy = if settings.install_java_if_missing {
@@ -1943,6 +2376,9 @@ async fn launch_instance(
         if instance.loader == "Forge" || instance.loader == "NeoForge" {
             stash_loader_installers(&minecraft_dir);
         }
+        if cancel.load(Ordering::SeqCst) {
+            return Err(LAUNCH_CANCELLED.into());
+        }
         let installed = install_result?;
         set_launch_progress(&progress, 8);
         set_launch_progress(&progress, 9);
@@ -1990,6 +2426,9 @@ async fn launch_instance(
             java.display()
         );
         append_log_line(&log_path, &launch_log);
+        if cancel.load(Ordering::SeqCst) {
+            return Err(LAUNCH_CANCELLED.into());
+        }
         let mut process = hidden_command(&command.executable);
         process.args(&command.args).current_dir(&command.working_dir)
             .stdout(std::process::Stdio::piped())
@@ -2071,14 +2510,17 @@ fn java_version_of(executable: &Path) -> Option<(u32, Vec<u32>)> {
     let output = cmd.output().ok()?;
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let text = if stderr.trim().is_empty() { &stdout } else { &stderr };
+    let text = if stderr.trim().is_empty() {
+        &stdout
+    } else {
+        &stderr
+    };
     parse_java_version(text)
 }
 
 fn discover_java_candidates(minecraft_dir: &Path) -> Vec<JavaCandidate> {
     let exe_name = if cfg!(windows) { "java.exe" } else { "java" };
     let mut paths: Vec<(PathBuf, Option<String>)> = Vec::new();
-
 
     if let Ok(entries) = std::fs::read_dir(minecraft_dir.join("runtime")) {
         for entry in entries.flatten() {
@@ -2153,14 +2595,15 @@ fn discover_java_candidates(minecraft_dir: &Path) -> Vec<JavaCandidate> {
     candidates
 }
 
-fn best_candidate<'a>(candidates: &'a [JavaCandidate], mut predicate: impl FnMut(&JavaCandidate) -> bool) -> Option<&'a JavaCandidate> {
+fn best_candidate<'a>(
+    candidates: &'a [JavaCandidate],
+    mut predicate: impl FnMut(&JavaCandidate) -> bool,
+) -> Option<&'a JavaCandidate> {
     candidates
         .iter()
         .filter(|c| predicate(c))
         .max_by(|a, b| (a.major, &a.patch).cmp(&(b.major, &b.patch)))
 }
-
-
 
 fn minecraft_runtime_platform() -> Result<&'static str, String> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
@@ -2170,7 +2613,9 @@ fn minecraft_runtime_platform() -> Result<&'static str, String> {
         ("linux", _) => Ok("linux"),
         ("macos", "aarch64") => Ok("mac-os-arm64"),
         ("macos", _) => Ok("mac-os"),
-        (os, arch) => Err(format!("Automatic Java installation is not supported on {os}-{arch}.")),
+        (os, arch) => Err(format!(
+            "Automatic Java installation is not supported on {os}-{arch}."
+        )),
     }
 }
 
@@ -2225,9 +2670,9 @@ fn install_mojang_runtime_raw(component: &str, minecraft_dir: &Path) -> Result<P
             }
             "file" => {
                 let raw = &metadata["downloads"]["raw"];
-                let url = raw["url"]
-                    .as_str()
-                    .ok_or_else(|| format!("Mojang did not provide a raw download for {relative}."))?;
+                let url = raw["url"].as_str().ok_or_else(|| {
+                    format!("Mojang did not provide a raw download for {relative}.")
+                })?;
                 let expected_sha1 = raw["sha1"]
                     .as_str()
                     .ok_or_else(|| format!("Mojang did not provide a checksum for {relative}."))?;
@@ -2243,11 +2688,17 @@ fn install_mojang_runtime_raw(component: &str, minecraft_dir: &Path) -> Result<P
                     .get(url)
                     .send()
                     .and_then(reqwest::blocking::Response::error_for_status)
-                    .map_err(|error| format!("Could not download Java runtime file {relative}: {error}"))?
+                    .map_err(|error| {
+                        format!("Could not download Java runtime file {relative}: {error}")
+                    })?
                     .bytes()
-                    .map_err(|error| format!("Could not read Java runtime file {relative}: {error}"))?;
+                    .map_err(|error| {
+                        format!("Could not read Java runtime file {relative}: {error}")
+                    })?;
                 if !sha1_matches(&bytes, expected_sha1) {
-                    return Err(format!("Checksum verification failed for Java runtime file {relative}."));
+                    return Err(format!(
+                        "Checksum verification failed for Java runtime file {relative}."
+                    ));
                 }
                 let parent = destination
                     .parent()
@@ -2255,7 +2706,10 @@ fn install_mojang_runtime_raw(component: &str, minecraft_dir: &Path) -> Result<P
                 std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
                 let temporary = destination.with_file_name(format!(
                     ".{}.catstrolith-download",
-                    destination.file_name().unwrap_or_default().to_string_lossy()
+                    destination
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
                 ));
                 std::fs::write(&temporary, &bytes).map_err(|error| error.to_string())?;
                 if destination.exists() {
@@ -2295,9 +2749,15 @@ fn install_mojang_runtime_raw(component: &str, minecraft_dir: &Path) -> Result<P
                         .map_err(|error| error.to_string())?;
                 }
                 #[cfg(not(unix))]
-                return Err(format!("Java runtime links are not supported on this platform: {relative}"));
+                return Err(format!(
+                    "Java runtime links are not supported on this platform: {relative}"
+                ));
             }
-            kind => return Err(format!("Unknown Java runtime file type {kind:?} for {relative}.")),
+            kind => {
+                return Err(format!(
+                    "Unknown Java runtime file type {kind:?} for {relative}."
+                ));
+            }
         }
     }
 
@@ -2321,12 +2781,13 @@ fn select_java_for_version(
     allow_install: bool,
 ) -> Result<(PathBuf, u32, String), String> {
     let requirement = version.java_version.as_ref();
-    let required = requirement.map(|java| java.major_version.max(0) as u32).unwrap_or(8);
+    let required = requirement
+        .map(|java| java.major_version.max(0) as u32)
+        .unwrap_or(8);
     let component = requirement
         .map(|java| java.component.as_str())
         .unwrap_or("jre-legacy");
     let candidates = discover_java_candidates(minecraft_dir);
-
 
     if let Some(candidate) = best_candidate(&candidates, |c| {
         c.component.as_deref() == Some(component) && c.major == required
@@ -2338,7 +2799,6 @@ fn select_java_for_version(
         ));
     }
 
-
     if let Some(candidate) = best_candidate(&candidates, |c| c.major == required) {
         return Ok((
             candidate.executable.clone(),
@@ -2346,7 +2806,6 @@ fn select_java_for_version(
             format!("system Java {}", candidate.major),
         ));
     }
-
 
     if allow_install {
         append_console_log(&format!(
@@ -2360,15 +2819,17 @@ fn select_java_for_version(
                     ));
                     return Ok((path, major, format!("Minecraft runtime {component}")));
                 }
-                append_console_log(&format!("The downloaded {component} runtime could not be verified."));
+                append_console_log(&format!(
+                    "The downloaded {component} runtime could not be verified."
+                ));
             }
             Err(error) => {
-                append_console_log(&format!("Could not download Minecraft runtime {component}: {error}"));
+                append_console_log(&format!(
+                    "Could not download Minecraft runtime {component}: {error}"
+                ));
             }
         }
     }
-
-
 
     if required >= 9 {
         let nearest_major = candidates
@@ -2408,7 +2869,7 @@ impl Default for App {
     fn default() -> Self {
         let now = Instant::now();
         let settings = load_settings();
-        let (accounts, accounts_error) = match load_accounts() {
+        let (mut accounts, accounts_error) = match load_accounts() {
             Ok(accounts) => (accounts, None),
             Err(error) => {
                 let message = format!(
@@ -2418,6 +2879,7 @@ impl Default for App {
                 (Vec::new(), Some(message))
             }
         };
+        accounts.retain(|account| account.kind == "Microsoft");
         let instances: Vec<Instance> = load_json("instances.json");
         let instance_icons = instances
             .iter()
@@ -2428,6 +2890,10 @@ impl Default for App {
             })
             .collect();
         let mod_target_instance = instances.first().map(|instance| instance.name.clone());
+        let installed_mod_display_cache = mod_target_instance
+            .as_deref()
+            .map(installed_mod_display_cache)
+            .unwrap_or_default();
         let fabric_api_installed = mod_target_instance.as_deref().is_some_and(has_fabric_api);
         let appearance_data = appearance::load_appearance();
         let mut skin_previews = HashMap::new();
@@ -2467,20 +2933,13 @@ impl Default for App {
             .first()
             .and_then(|acc| {
                 let key = appearance::account_key(acc);
-                appearance_data
-                    .last_name_change
-                    .get(&key)
-                    .and_then(|iso| {
-                        appearance::name_change_days_remaining(iso).map(|_| {
-                            (false, appearance::format_unlock_date(iso))
-                        })
-                    })
+                appearance_data.last_name_change.get(&key).and_then(|iso| {
+                    appearance::name_change_days_remaining(iso)
+                        .map(|_| (false, appearance::format_unlock_date(iso)))
+                })
             })
             .unwrap_or((true, None));
-        let initial_name_draft = accounts
-            .first()
-            .map(|a| a.name.clone())
-            .unwrap_or_default();
+        let initial_name_draft = accounts.first().map(|a| a.name.clone()).unwrap_or_default();
         Self {
             name: "Play".to_string(),
             ram_input: settings.allocated_ram_mb.to_string(),
@@ -2507,7 +2966,6 @@ impl Default for App {
             active_account: if accounts.is_empty() { None } else { Some(0) },
             accounts,
             account_menu: false,
-            account_name: String::new(),
             instances,
             instance_icons,
             recent_instances: load_json("recent_instances.json"),
@@ -2535,12 +2993,20 @@ impl Default for App {
             status: accounts_error.unwrap_or_default(),
             mod_search_query: String::new(),
             mod_project_type: mod_browser::ProjectType::Mod,
+            mod_distributor: mod_browser::Source::Modrinth,
             mod_target_instance,
             discover_installed_view: false,
+            discover_filters_open: false,
+            discover_filters_anim: transition(220),
+            quick_play_collapsed: false,
+            smooth_scrolls: HashMap::new(),
+            scroll_offsets: HashMap::new(),
+            native_scroll_input: false,
             mod_search_results: Vec::new(),
             mod_update_keys: std::collections::HashSet::new(),
             mod_installed_files: HashMap::new(),
             mod_icon_cache: HashMap::new(),
+            installed_mod_display_cache,
             mod_search_loading: false,
             mod_search_error: String::new(),
             mod_installing: None,
@@ -2549,11 +3015,10 @@ impl Default for App {
             fabric_api_installed,
             launch_started: None,
             launch_progress: None,
+            launch_cancel: None,
             main_window: None,
             launch_popup: None,
-            progress_started: None,
-            progress_state: None,
-            progress_popup: None,
+            progress_popups: HashMap::new(),
             version_picker_popup: None,
             version_picker: None,
             #[cfg(windows)]
@@ -2566,6 +3031,7 @@ impl Default for App {
             tray_exit_id: None,
             device_prompt: None,
             player_head: None,
+            account_heads: HashMap::new(),
 
             appearance: appearance_data,
             active_skin_texture,
@@ -2637,14 +3103,21 @@ enum Message {
     SynchronizeServersChanged(bool),
     ChooseImportFolder,
     ImportFolderChosen(Option<PathBuf>),
-    ImportFinished(Result<instance_import::ImportReport, String>),
+    ImportFinished(window::Id, Result<instance_import::ImportReport, String>),
     ChooseImportPack,
     ImportPackChosen(Option<PathBuf>),
-    ImportPackFinished(Result<modpack_import::ImportedModpack, String>),
+    ImportPackFinished(window::Id, Result<modpack_import::ImportedModpack, String>),
     UpdateInstance(usize),
     UpdatePackChosen(usize, Option<PathBuf>),
-    UpdatePackFinished(usize, Result<modpack_import::ImportedModpack, String>),
+    UpdatePackFinished(
+        window::Id,
+        usize,
+        Result<modpack_import::ImportedModpack, String>,
+    ),
     CardHover(String, bool),
+    ToggleQuickPlay,
+    ScrollChanged(&'static str, f32, f32),
+    NativeScrollInput(bool),
     ChangeTab(String),
     WindowAction(WindowAction),
     PerformWindowAction(Option<window::Id>, WindowAction),
@@ -2657,11 +3130,9 @@ enum Message {
     TrayMenuEvent(tray_icon::menu::MenuId),
     MaximizedChanged(bool),
     ToggleAccounts,
-    AccountNameChanged(String),
-    AddOfflineAccount,
     SelectAccount(usize),
     CreateInstance,
-    CreateInstanceFinished(Instance, Vec<String>),
+    CreateInstanceFinished(window::Id, Instance, Vec<String>),
     OpenCreateInstance,
     CancelCreateInstance,
     DraftInstanceNameChanged(String),
@@ -2683,29 +3154,50 @@ enum Message {
     CancelExportInstance,
     ChooseExportFormat(modpack_import::ExportFormat),
     ExportPathChosen(usize, modpack_import::ExportFormat, Option<PathBuf>),
-    ExportInstanceFinished(String, Result<modpack_import::ExportedModpack, String>),
+    ExportInstanceFinished(
+        window::Id,
+        String,
+        Result<modpack_import::ExportedModpack, String>,
+    ),
     AskDeleteInstance(usize),
     CancelDeleteInstance,
     ConfirmDeleteInstance,
-    DeleteInstanceFinished(String, Result<(), String>),
-    LauncherUpdateFinished(Result<bool, String>),
+    DeleteInstanceFinished(window::Id, String, Result<(), String>),
+    LauncherUpdateFinished(window::Id, Result<bool, String>),
     ChooseInstanceIcon(usize),
     InstanceIconChosen(usize, Option<PathBuf>),
     InstanceIconSaved(usize, Result<PathBuf, String>),
     VersionsLoaded(Result<Vec<String>, String>),
     ModSearchQueryChanged(String),
     ModProjectTypeChanged(mod_browser::ProjectType),
+    ModDistributorChanged(mod_browser::Source),
     ModTargetInstanceChanged(String),
     DiscoverInstalledViewChanged(bool),
+    ToggleDiscoverFilters,
     UninstallDiscoveredMod(String),
     SearchMods,
-    ModSearchLoaded(Vec<mod_browser::Project>, String, std::collections::HashSet<String>),
+    ModSearchLoaded(
+        Vec<mod_browser::Project>,
+        String,
+        std::collections::HashSet<String>,
+    ),
     InstallMod(mod_browser::Project),
     ProjectVersionsLoaded(String, Result<Vec<mod_browser::ProjectVersion>, String>),
     SelectProjectVersion(mod_browser::ProjectVersion),
     ConfirmInstallSelectedVersion,
     CancelVersionPicker,
-    ModInstallFinished(String, String, Result<(mod_browser::InstallOutcome, Option<modpack_import::ImportedModpack>), String>),
+    ModInstallFinished(
+        window::Id,
+        String,
+        String,
+        Result<
+            (
+                mod_browser::InstallOutcome,
+                Option<modpack_import::ImportedModpack>,
+            ),
+            String,
+        >,
+    ),
     OpenModPage(String),
     MicrosoftSignIn,
     DeviceCodeReady(Result<DeviceCode, String>),
@@ -2732,7 +3224,10 @@ enum Message {
     SkinDragStart,
     SkinDragMove(iced::Point),
     SkinDragEnd,
-    LabyHistoryLoaded(String, Result<Vec<appearance::LabySkinEntry>, appearance::LabyFetchError>),
+    LabyHistoryLoaded(
+        String,
+        Result<Vec<appearance::LabySkinEntry>, appearance::LabyFetchError>,
+    ),
     LabySkinTextureLoaded(String, bool, Result<Vec<u8>, String>),
     UseLabySkin(appearance::LabySkinEntry),
     OpenLabyProfile(String),
@@ -2749,13 +3244,35 @@ fn quicksand() -> iced::Font {
     iced::Font::with_name("Quicksand")
 }
 
-
 fn faded(alpha: f32) -> impl Fn(&Theme) -> text::Style {
     move |theme: &Theme| text::Style {
         color: Some(theme.palette().text.scale_alpha(alpha.clamp(0.0, 1.0))),
     }
 }
 
+fn thin_vertical_scrollbar() -> iced::widget::scrollable::Direction {
+    iced::widget::scrollable::Direction::Vertical(
+        iced::widget::scrollable::Scrollbar::new()
+            .width(2.5)
+            .scroller_width(2.5),
+    )
+}
+
+fn smooth_scroll_position(scroll: &SmoothScroll, now: Instant) -> f32 {
+    let dt = now.duration_since(scroll.last_tick).as_secs_f32().min(0.05);
+    let amount = 1.0 - (-dt / 0.14).exp();
+    scroll.current + (scroll.target - scroll.current) * amount
+}
+
+fn scroll_changed(key: &'static str, viewport: iced::widget::scrollable::Viewport) -> Message {
+    let bounds = viewport.bounds();
+    let content_bounds = viewport.content_bounds();
+    Message::ScrollChanged(
+        key,
+        viewport.absolute_offset().y,
+        (content_bounds.height - bounds.height).max(0.0),
+    )
+}
 
 fn tab_index(name: &str) -> usize {
     TABS.iter().position(|t| *t == name).unwrap_or(0)
@@ -2852,16 +3369,12 @@ impl App {
         let mut tasks = vec![open_main.map(|_| Message::WindowOpened)];
         #[cfg(not(debug_assertions))]
         {
-            let (progress, open_popup) = app.open_progress_popup(
-                "Checking For Updates",
-                100,
-                "Checking For Updates",
-                false,
-            );
+            let (popup_id, progress, open_popup) =
+                app.open_progress_popup("Checking For Updates", 100, "Checking For Updates", false);
             tasks.push(open_popup);
             tasks.push(Task::perform(
                 check_for_launcher_update_with_progress(Some(progress)),
-                Message::LauncherUpdateFinished,
+                move |result| Message::LauncherUpdateFinished(popup_id, result),
             ));
         }
         (app, Task::batch(tasks))
@@ -2873,7 +3386,7 @@ impl App {
         total_steps: usize,
         label: impl Into<String>,
         indeterminate: bool,
-    ) -> (Arc<Mutex<OperationProgress>>, Task<Message>) {
+    ) -> (window::Id, Arc<Mutex<OperationProgress>>, Task<Message>) {
         let state = Arc::new(Mutex::new(OperationProgress {
             title: title.into(),
             step: 0,
@@ -2881,16 +3394,11 @@ impl App {
             label: label.into(),
             indeterminate,
         }));
-        self.progress_started = Some(self.now);
-        self.progress_state = Some(state.clone());
-        if self.progress_popup.is_some() {
-            return (state, Task::none());
-        }
         let (popup_id, open_popup) = window::open(window::Settings {
             size: Size::new(390.0, 132.0),
             min_size: Some(Size::new(390.0, 132.0)),
             max_size: Some(Size::new(390.0, 132.0)),
-            position: window::Position::Centered,
+            position: window::Position::Default,
             resizable: false,
             decorations: true,
             transparent: false,
@@ -2899,25 +3407,31 @@ impl App {
             icon: app_icon(),
             ..window::Settings::default()
         });
-        self.progress_popup = Some(popup_id);
-        (state, open_popup.map(|_| Message::WindowOpened))
+        self.progress_popups.insert(
+            popup_id,
+            ProgressWindow {
+                started: self.now,
+                state: state.clone(),
+            },
+        );
+        (popup_id, state, open_popup.map(|_| Message::WindowOpened))
     }
 
-    fn close_progress_popup(&mut self) -> Task<Message> {
-        self.progress_started = None;
-        self.progress_state = None;
-        self.progress_popup
-            .take()
-            .map(window::close)
+    fn close_progress_popup(&mut self, id: window::Id) -> Task<Message> {
+        self.progress_popups
+            .remove(&id)
+            .map(|_| window::close(id))
             .unwrap_or_else(Task::none)
     }
 
     fn is_animating(&self) -> bool {
         let now = self.now;
         self.launch_started.is_some()
-            || self.progress_started.is_some()
+            || !self.progress_popups.is_empty()
             || self.mod_search_loading
             || self.results_anim.is_animating(now)
+            || !self.smooth_scrolls.is_empty()
+            || self.discover_filters_anim.is_animating(now)
             || self.sidebar_anim.is_animating(now)
             || self.content_anim.is_animating(now)
             || self.indicator_anim.is_animating(now)
@@ -2935,9 +3449,8 @@ impl App {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        
         let animation = if self.is_animating() {
-            Subscription::run(animation_ticks)
+            window::frames().map(Message::Tick)
         } else {
             Subscription::none()
         };
@@ -2960,12 +3473,28 @@ impl App {
         } else {
             Subscription::none()
         };
+        let scroll_input_events = iced::event::listen_with(|event, _status, _id| match event {
+            iced::Event::Mouse(iced::mouse::Event::ButtonPressed(_))
+            | iced::Event::Touch(iced::touch::Event::FingerPressed { .. })
+            | iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { .. }) => {
+                Some(Message::NativeScrollInput(true))
+            }
+            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(_))
+            | iced::Event::Touch(
+                iced::touch::Event::FingerLifted { .. } | iced::touch::Event::FingerLost { .. },
+            )
+            | iced::Event::Keyboard(iced::keyboard::Event::KeyReleased { .. }) => {
+                Some(Message::NativeScrollInput(false))
+            }
+            _ => None,
+        });
         Subscription::batch([
             animation,
             resizes,
             close_requests,
             tray,
             drag_events,
+            scroll_input_events,
             Subscription::run(minecraft_exit_events),
             Subscription::run(startup_versions),
         ])
@@ -3019,7 +3548,9 @@ impl App {
 
     fn console_activity(&self, message: &Message) -> Option<String> {
         match message {
-            Message::ChangeTab(tab) => Some(langf("announce.nav.tab_opened", &[("tab", &localize(tab))])),
+            Message::ChangeTab(tab) => {
+                Some(langf("announce.nav.tab_opened", &[("tab", &localize(tab))]))
+            }
             Message::ToggleSidebar => Some(if self.sidebar_expanded {
                 lang("announce.nav.sidebar_collapsed")
             } else {
@@ -3034,50 +3565,74 @@ impl App {
                 .accounts
                 .get(*index)
                 .map(|account| langf("announce.account.selected", &[("name", &account.name)])),
-            Message::AddOfflineAccount => Some(lang("announce.account.adding_offline")),
             Message::OpenCreateInstance => Some(lang("announce.instance.form_opened")),
             Message::CreateInstance => Some(lang("announce.instance.creating")),
             Message::DraftVersionChanged(version) => {
                 Some(langf("version.status.selected", &[("version", version)]))
             }
-            Message::DraftLoaderChanged(loader) => Some(langf("loader.status.selected", &[("loader", loader)])),
-            Message::DraftLoaderVersionChanged(version) => {
-                Some(langf("loader.status.version_selected", &[("version", version)]))
+            Message::DraftLoaderChanged(loader) => {
+                Some(langf("loader.status.selected", &[("loader", loader)]))
             }
+            Message::DraftLoaderVersionChanged(version) => Some(langf(
+                "loader.status.version_selected",
+                &[("version", version)],
+            )),
             Message::LoaderVersionsLoaded(loader, minecraft_version, result) => match result {
-                Ok(versions) => Some(langf("loader.status.versions_loaded", &[
-                    ("count", &versions.len().to_string()),
-                    ("loader", loader),
-                    ("version", minecraft_version),
-                ])),
-                Err(error) => Some(langf("error.loader.versions_load_failed", &[("loader", loader), ("error", error)])),
+                Ok(versions) => Some(langf(
+                    "loader.status.versions_loaded",
+                    &[
+                        ("count", &versions.len().to_string()),
+                        ("loader", loader),
+                        ("version", minecraft_version),
+                    ],
+                )),
+                Err(error) => Some(langf(
+                    "error.loader.versions_load_failed",
+                    &[("loader", loader), ("error", error)],
+                )),
             },
-            Message::LaunchInstance(index) => self
-                .instances
-                .get(*index)
-                .map(|instance| langf("launch.status.preparing_instance", &[("instance", &instance.name)])),
-            Message::ChooseInstanceIcon(index) => self
-                .instances
-                .get(*index)
-                .map(|instance| langf("announce.instance.choosing_icon", &[("instance", &instance.name)])),
-            Message::OpenInstanceFolder(index) => self
-                .instances
-                .get(*index)
-                .map(|instance| langf("announce.instance.opening_folder", &[("instance", &instance.name)])),
+            Message::LaunchInstance(index) => self.instances.get(*index).map(|instance| {
+                langf(
+                    "launch.status.preparing_instance",
+                    &[("instance", &instance.name)],
+                )
+            }),
+            Message::ChooseInstanceIcon(index) => self.instances.get(*index).map(|instance| {
+                langf(
+                    "announce.instance.choosing_icon",
+                    &[("instance", &instance.name)],
+                )
+            }),
+            Message::OpenInstanceFolder(index) => self.instances.get(*index).map(|instance| {
+                langf(
+                    "announce.instance.opening_folder",
+                    &[("instance", &instance.name)],
+                )
+            }),
             Message::ChooseImportFolder => Some(lang("announce.import.choosing_folder")),
             Message::ChooseImportPack => Some(lang("announce.import.choosing_modpack")),
-            Message::ImportPackChosen(Some(path)) => {
-                Some(langf("modpack.status.importing", &[("path", &path.display().to_string())]))
-            }
-            Message::ImportPackFinished(Ok(imported)) => Some(langf("modpack.status.imported_instance", &[
-                ("name", &imported.instance.name), ("version", &imported.instance.version),
-            ])),
-            Message::ImportFolderChosen(Some(path)) => {
-                Some(langf("import.status.scanning", &[("path", &path.display().to_string())]))
-            }
-            Message::ImportFinished(Ok(report)) => Some(langf("import.status.imported", &[
-                ("count", &report.imported.len().to_string()), ("launcher", &report.launcher),
-            ])),
+            Message::ImportPackChosen(Some(path)) => Some(langf(
+                "modpack.status.importing",
+                &[("path", &path.display().to_string())],
+            )),
+            Message::ImportPackFinished(_, Ok(imported)) => Some(langf(
+                "modpack.status.imported_instance",
+                &[
+                    ("name", &imported.instance.name),
+                    ("version", &imported.instance.version),
+                ],
+            )),
+            Message::ImportFolderChosen(Some(path)) => Some(langf(
+                "import.status.scanning",
+                &[("path", &path.display().to_string())],
+            )),
+            Message::ImportFinished(_, Ok(report)) => Some(langf(
+                "import.status.imported",
+                &[
+                    ("count", &report.imported.len().to_string()),
+                    ("launcher", &report.launcher),
+                ],
+            )),
             Message::TrayOpenConsole => Some(lang("announce.console.reopened")),
             Message::MinecraftExited => Some(lang("announce.launch.restoring_window")),
             Message::ChangeInstanceName(index) => self
@@ -3085,39 +3640,47 @@ impl App {
                 .get(*index)
                 .map(|instance| langf("instance.status.renaming", &[("instance", &instance.name)])),
             Message::SaveInstanceName => Some(lang("announce.instance.saving_name")),
-            Message::AskDeleteInstance(index) => self
-                .instances
-                .get(*index)
-                .map(|instance| langf("instance.status.preparing_delete", &[("instance", &instance.name)])),
+            Message::AskDeleteInstance(index) => self.instances.get(*index).map(|instance| {
+                langf(
+                    "instance.status.preparing_delete",
+                    &[("instance", &instance.name)],
+                )
+            }),
             Message::ConfirmDeleteInstance => Some(lang("announce.instance.deleting")),
             Message::RefreshVersions => Some(lang("announce.version.checking")),
             Message::ModTargetInstanceChanged(name) => {
                 Some(langf("mod.status.instance_selected", &[("name", name)]))
             }
             Message::SearchMods => Some(lang("announce.mod.searching")),
-            Message::InstallMod(project) => Some(langf("mod.status.installing_named", &[("project", &project.title)])),
+            Message::InstallMod(project) => Some(langf(
+                "mod.status.installing_named",
+                &[("project", &project.title)],
+            )),
             Message::OpenModPage(_) => Some(lang("announce.mod.opening_page")),
             Message::MicrosoftSignIn => Some(lang("announce.auth.starting")),
-            Message::DeviceCodeReady(Ok(_)) => {
-                Some(lang("announce.auth.code_received"))
-            }
+            Message::DeviceCodeReady(Ok(_)) => Some(lang("announce.auth.code_received")),
             Message::MicrosoftAccountReady(Ok(_)) => Some(lang("announce.auth.completed")),
-            Message::VersionsLoaded(Ok(versions)) => {
-                Some(langf("version.status.loaded", &[("count", &versions.len().to_string())]))
-            }
+            Message::VersionsLoaded(Ok(versions)) => Some(langf(
+                "version.status.loaded",
+                &[("count", &versions.len().to_string())],
+            )),
             Message::ModSearchLoaded(results, error, _) => {
                 if error.is_empty() {
-                    Some(langf("mod.status.found", &[("count", &results.len().to_string())]))
+                    Some(langf(
+                        "mod.status.found",
+                        &[("count", &results.len().to_string())],
+                    ))
                 } else {
                     Some(langf("error.mod.search_failed", &[("error", error)]))
                 }
             }
-            Message::DeleteInstanceFinished(name, Ok(())) => {
+            Message::DeleteInstanceFinished(_, name, Ok(())) => {
                 Some(langf("instance.status.deleted", &[("name", name)]))
             }
-            Message::DeleteInstanceFinished(name, Err(error)) => {
-                Some(langf("error.instance.delete_failed", &[("name", name), ("error", error)]))
-            }
+            Message::DeleteInstanceFinished(_, name, Err(error)) => Some(langf(
+                "error.instance.delete_failed",
+                &[("name", name), ("error", error)],
+            )),
             _ => None,
         }
     }
@@ -3141,6 +3704,7 @@ impl App {
         self.mod_search_error.clear();
         let query = self.mod_search_query.clone();
         let project_type = self.mod_project_type;
+        let distributor = self.mod_distributor;
         Task::perform(
             async move {
                 let (results, error) = mod_browser::search(
@@ -3148,6 +3712,7 @@ impl App {
                     instance.version.clone(),
                     instance.loader.clone(),
                     project_type,
+                    distributor,
                 )
                 .await;
                 let installed = if project_type == mod_browser::ProjectType::Mod {
@@ -3161,32 +3726,33 @@ impl App {
                 } else {
                     Vec::new()
                 };
-                let checks = iced::futures::future::join_all(installed.iter().map(|(project, path)| {
-                    let project = project.clone();
-                    let game_version = instance.version.clone();
-                    let loader = instance.loader.clone();
-                    let installed_file = path.file_name().map(|name| name.to_string_lossy().into_owned());
-                    async move {
-                        let versions = mod_browser::fetch_versions(
-                            project.clone(),
-                            game_version,
-                            loader,
-                            mod_browser::ProjectType::Mod,
-                        )
-                        .await
-                        .ok()?;
-                        let newest = versions.first()?;
-                        (installed_file.as_deref() != Some(newest.file_name.as_str()))
-                            .then(|| format!("{:?}:{}", project.source, project.id))
-                    }
-                }))
-                .await;
+                let checks =
+                    iced::futures::future::join_all(installed.iter().map(|(project, path)| {
+                        let project = project.clone();
+                        let game_version = instance.version.clone();
+                        let loader = instance.loader.clone();
+                        let installed_file = path
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned());
+                        async move {
+                            let versions = mod_browser::fetch_versions(
+                                project.clone(),
+                                game_version,
+                                loader,
+                                mod_browser::ProjectType::Mod,
+                            )
+                            .await
+                            .ok()?;
+                            let newest = versions.first()?;
+                            (installed_file.as_deref() != Some(newest.file_name.as_str()))
+                                .then(|| format!("{:?}:{}", project.source, project.id))
+                        }
+                    }))
+                    .await;
                 let update_keys = checks.into_iter().flatten().collect();
                 (results, error, update_keys)
             },
-            |(results, error, update_keys)| {
-                Message::ModSearchLoaded(results, error, update_keys)
-            },
+            |(results, error, update_keys)| Message::ModSearchLoaded(results, error, update_keys),
         )
     }
 
@@ -3198,16 +3764,19 @@ impl App {
     }
 
     fn load_recommended_names(loader: String, version: String) -> Task<Message> {
-        Task::perform(async move {
-            let Some(list) = recommended_mods::lookup(&loader, &version) else {
-                return (loader, version, Vec::new(), Vec::new());
-            };
-            let essential = recommended_mods::resolve_titles(list.essential).await;
-            let optional = recommended_mods::resolve_titles(list.optional).await;
-            (loader, version, essential, optional)
-        }, |(loader, version, essential, optional)| {
-            Message::RecommendedModNamesLoaded(loader, version, essential, optional)
-        })
+        Task::perform(
+            async move {
+                let Some(list) = recommended_mods::lookup(&loader, &version) else {
+                    return (loader, version, Vec::new(), Vec::new());
+                };
+                let essential = recommended_mods::resolve_titles(list.essential).await;
+                let optional = recommended_mods::resolve_titles(list.optional).await;
+                (loader, version, essential, optional)
+            },
+            |(loader, version, essential, optional)| {
+                Message::RecommendedModNamesLoaded(loader, version, essential, optional)
+            },
+        )
     }
 
     fn load_draft_loader_versions(&mut self) -> Task<Message> {
@@ -3238,9 +3807,7 @@ impl App {
             }
             Message::ToggleAccounts => self.open_instance_menu = None,
             Message::ToggleInstanceMenu(_, _) => self.account_menu = false,
-            Message::AccountNameChanged(_)
-            | Message::SelectAccount(_)
-            | Message::AddOfflineAccount
+            Message::SelectAccount(_)
             | Message::MicrosoftSignIn
             | Message::ChooseInstanceIcon(_)
             | Message::OpenInstanceFolder(_)
@@ -3252,6 +3819,9 @@ impl App {
             | Message::Resized(_, _)
             | Message::ConfigHover(_)
             | Message::CardHover(_, _)
+            | Message::ToggleQuickPlay
+            | Message::ScrollChanged(_, _, _)
+            | Message::NativeScrollInput(_)
             | Message::PerformWindowAction(_, _)
             | Message::MaximizedChanged(_)
             | Message::DeviceCodeReady(_)
@@ -3285,8 +3855,8 @@ impl App {
             | Message::LoaderVersionsLoaded(_, _, _)
             | Message::VersionsLoaded(_)
             | Message::ModSearchLoaded(_, _, _)
-            | Message::ModInstallFinished(_, _, _)
-            | Message::DeleteInstanceFinished(_, _)
+            | Message::ModInstallFinished(_, _, _, _)
+            | Message::DeleteInstanceFinished(_, _, _)
             | Message::InstanceIconChosen(_, _)
             | Message::InstanceIconSaved(_, _) => {}
             _ => {
@@ -3304,7 +3874,30 @@ impl App {
                         self.status = progress.label.clone();
                     }
                 }
-                Task::none()
+                let mut scroll_tasks = Vec::new();
+                let mut completed = Vec::new();
+                for (&key, scroll) in &mut self.smooth_scrolls {
+                    let offset = smooth_scroll_position(scroll, instant);
+                    scroll.current = offset;
+                    scroll.last_tick = instant;
+                    let done = (scroll.target - offset).abs() < 0.5;
+                    if done {
+                        scroll.current = scroll.target;
+                    }
+                    let offset = scroll.current;
+                    self.scroll_offsets.insert(key, offset);
+                    scroll_tasks.push(iced::widget::operation::scroll_to::<Message>(
+                        scroll.id.clone(),
+                        iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: offset },
+                    ));
+                    if done {
+                        completed.push(key);
+                    }
+                }
+                for key in completed {
+                    self.smooth_scrolls.remove(key);
+                }
+                Task::batch(scroll_tasks)
             }
             Message::Resized(id, size) => {
                 if self.main_window == Some(id) {
@@ -3383,16 +3976,19 @@ impl App {
             }
             Message::ImportFolderChosen(Some(path)) => {
                 self.importing = true;
-                self.import_status = langf("import.status.scanning_path", &[("path", &path.display().to_string())]);
-                let existing_names = self.instances.iter().map(|i| i.name.clone()).collect::<Vec<_>>();
+                self.import_status = langf(
+                    "import.status.scanning_path",
+                    &[("path", &path.display().to_string())],
+                );
+                let existing_names = self
+                    .instances
+                    .iter()
+                    .map(|i| i.name.clone())
+                    .collect::<Vec<_>>();
                 let known_versions = self.versions.clone();
                 let target_dir = instances_dir();
-                let (progress, open_popup) = self.open_progress_popup(
-                    "Import Instance",
-                    100,
-                    "Import Instance",
-                    false,
-                );
+                let (popup_id, progress, open_popup) =
+                    self.open_progress_popup("Import Instance", 100, "Import Instance", false);
                 let task = Task::perform(
                     async move {
                         let p = progress.clone();
@@ -3410,7 +4006,7 @@ impl App {
                         .await
                         .map_err(|error| format!("Import failed: {error}"))
                     },
-                    Message::ImportFinished,
+                    move |result| Message::ImportFinished(popup_id, result),
                 );
                 Task::batch([open_popup, task])
             }
@@ -3418,7 +4014,7 @@ impl App {
                 self.import_status = lang("import.status.cancelled");
                 Task::none()
             }
-            Message::ImportFinished(result) => {
+            Message::ImportFinished(popup_id, result) => {
                 self.importing = false;
                 match result {
                     Ok(report) => {
@@ -3442,27 +4038,51 @@ impl App {
                             save_json("instances.json", &self.instances);
                         }
                         let mut summary = if count == 0 {
-                            langf("import.status.none_found", &[("launcher", &report.launcher)])
+                            langf(
+                                "import.status.none_found",
+                                &[("launcher", &report.launcher)],
+                            )
                         } else {
-                            langf("import.status.imported", &[("count", &count.to_string()), ("launcher", &report.launcher)])
+                            langf(
+                                "import.status.imported",
+                                &[
+                                    ("count", &count.to_string()),
+                                    ("launcher", &report.launcher),
+                                ],
+                            )
                         };
                         for line in report.skipped.iter().chain(report.warnings.iter()) {
                             append_console_log(&format!("Import: {line}"));
                         }
                         if !report.skipped.is_empty() {
-                            summary.push_str(&langf("import.status.skipped", &[
-                                ("count", &report.skipped.len().to_string()),
-                                ("items", &report.skipped.join("; ")),
-                            ]));
+                            summary.push_str(&langf(
+                                "import.status.skipped",
+                                &[
+                                    ("count", &report.skipped.len().to_string()),
+                                    ("items", &report.skipped.join("; ")),
+                                ],
+                            ));
                         }
                         if !report.warnings.is_empty() {
-                            summary.push_str(&langf("import.status.warnings", &[("warnings", &report.warnings.join("; "))]));
+                            summary.push_str(&langf(
+                                "import.status.warnings",
+                                &[("warnings", &report.warnings.join("; "))],
+                            ));
                         }
                         self.import_status = summary;
                         self.status = if count > 0 {
-                            langf("import.status.imported", &[("count", &count.to_string()), ("launcher", &report.launcher)])
+                            langf(
+                                "import.status.imported",
+                                &[
+                                    ("count", &count.to_string()),
+                                    ("launcher", &report.launcher),
+                                ],
+                            )
                         } else {
-                            langf("import.status.none_found", &[("launcher", &report.launcher)])
+                            langf(
+                                "import.status.none_found",
+                                &[("launcher", &report.launcher)],
+                            )
                         };
                     }
                     Err(error) => {
@@ -3470,7 +4090,7 @@ impl App {
                         self.status = error;
                     }
                 }
-                self.close_progress_popup()
+                self.close_progress_popup(popup_id)
             }
             Message::ChooseImportPack => {
                 if self.importing {
@@ -3490,12 +4110,25 @@ impl App {
             }
             Message::ImportPackChosen(Some(path)) => {
                 self.importing = true;
-                self.import_status = langf("modpack.status.importing", &[("path", &path.display().to_string())]);
-                self.status = langf("modpack.status.importing", &[("path", &path.file_name().unwrap_or_default().to_string_lossy())]);
-                let existing_names = self.instances.iter().map(|i| i.name.clone()).collect::<Vec<_>>();
+                self.import_status = langf(
+                    "modpack.status.importing",
+                    &[("path", &path.display().to_string())],
+                );
+                self.status = langf(
+                    "modpack.status.importing",
+                    &[(
+                        "path",
+                        &path.file_name().unwrap_or_default().to_string_lossy(),
+                    )],
+                );
+                let existing_names = self
+                    .instances
+                    .iter()
+                    .map(|i| i.name.clone())
+                    .collect::<Vec<_>>();
                 let known_versions = self.versions.clone();
                 let target_dir = instances_dir();
-                let (progress, open_popup) = self.open_progress_popup(
+                let (popup_id, progress, open_popup) = self.open_progress_popup(
                     "Starting Install Process",
                     100,
                     "Extracting Manifest",
@@ -3519,7 +4152,7 @@ impl App {
                         .await
                         .unwrap_or_else(|error| Err(format!("Import failed: {error}")))
                     },
-                    Message::ImportPackFinished,
+                    move |result| Message::ImportPackFinished(popup_id, result),
                 );
                 Task::batch([open_popup, task])
             }
@@ -3527,25 +4160,30 @@ impl App {
                 self.import_status = lang("modpack.status.cancelled");
                 Task::none()
             }
-            Message::ImportPackFinished(result) => {
+            Message::ImportPackFinished(popup_id, result) => {
                 self.importing = false;
                 match result {
                     Ok(imported) => {
                         let mut card = CardAnim::settled();
                         card.presence = transition(420);
                         card.presence.go_mut(true, now);
-                        self.cards.insert(imported.instance.name.to_lowercase(), card);
+                        self.cards
+                            .insert(imported.instance.name.to_lowercase(), card);
                         let instance_name = imported.instance.name.clone();
                         let version = imported.instance.version.clone();
                         self.instances.push(imported.instance);
                         if self.mod_target_instance.is_none() {
                             self.mod_target_instance = Some(instance_name.clone());
-                            self.fabric_api_installed =
-                                self.mod_target_instance.as_deref().is_some_and(has_fabric_api);
+                            self.fabric_api_installed = self
+                                .mod_target_instance
+                                .as_deref()
+                                .is_some_and(has_fabric_api);
                         }
                         save_json("instances.json", &self.instances);
                         for warning in &imported.warnings {
-                            append_console_log(&format!("Modpack import ({instance_name}): {warning}"));
+                            append_console_log(&format!(
+                                "Modpack import ({instance_name}): {warning}"
+                            ));
                         }
                         let mut summary = format!(
                             "Imported {instance_name} (Minecraft {version}), downloaded {} file(s).",
@@ -3566,11 +4204,16 @@ impl App {
                         self.status = error;
                     }
                 }
-                self.close_progress_popup()
+                self.close_progress_popup(popup_id)
             }
             Message::UpdateInstance(index) => {
                 self.open_instance_menu = None;
-                if self.importing || !self.instances.get(index).is_some_and(|instance| instance.imported) {
+                if self.importing
+                    || !self
+                        .instances
+                        .get(index)
+                        .is_some_and(|instance| instance.imported)
+                {
                     return Task::none();
                 }
                 self.import_status = lang("import.picker.modpack_title");
@@ -3590,12 +4233,21 @@ impl App {
                     return Task::none();
                 };
                 self.importing = true;
-                self.import_status = langf("modpack.status.importing", &[("path", &path.display().to_string())]);
-                self.status = langf("modpack.status.importing", &[("path", &path.file_name().unwrap_or_default().to_string_lossy())]);
+                self.import_status = langf(
+                    "modpack.status.importing",
+                    &[("path", &path.display().to_string())],
+                );
+                self.status = langf(
+                    "modpack.status.importing",
+                    &[(
+                        "path",
+                        &path.file_name().unwrap_or_default().to_string_lossy(),
+                    )],
+                );
                 let instance_name = instance.name.clone();
                 let known_versions = self.versions.clone();
                 let target_dir = instances_dir();
-                let (progress, open_popup) = self.open_progress_popup(
+                let (popup_id, progress, open_popup) = self.open_progress_popup(
                     "Starting Update Process",
                     100,
                     "Extracting Manifest",
@@ -3618,10 +4270,13 @@ impl App {
                         })
                         .await
                         .unwrap_or_else(|error| {
-                            Err(langf("modpack.error.update_failed", &[("error", &error.to_string())]))
+                            Err(langf(
+                                "modpack.error.update_failed",
+                                &[("error", &error.to_string())],
+                            ))
                         })
                     },
-                    move |result| Message::UpdatePackFinished(index, result),
+                    move |result| Message::UpdatePackFinished(popup_id, index, result),
                 );
                 Task::batch([open_popup, task])
             }
@@ -3629,7 +4284,7 @@ impl App {
                 self.import_status = lang("modpack.status.cancelled");
                 Task::none()
             }
-            Message::UpdatePackFinished(index, result) => {
+            Message::UpdatePackFinished(popup_id, index, result) => {
                 self.importing = false;
                 self.open_instance_menu = None;
                 match result {
@@ -3664,10 +4319,53 @@ impl App {
                         self.status = error;
                     }
                 }
-                self.close_progress_popup()
+                self.close_progress_popup(popup_id)
             }
             Message::CardHover(name, hovered) => {
                 self.card_anim(&name).hover.go_mut(hovered, now);
+                Task::none()
+            }
+            Message::ToggleQuickPlay => {
+                self.quick_play_collapsed = !self.quick_play_collapsed;
+                Task::none()
+            }
+            Message::ScrollChanged(key, reported, max_offset) => {
+                if self.native_scroll_input {
+                    self.smooth_scrolls.remove(key);
+                    self.scroll_offsets.insert(key, reported);
+                    return Task::none();
+                }
+                let from = self
+                    .smooth_scrolls
+                    .get(key)
+                    .map(|scroll| scroll.current)
+                    .or_else(|| self.scroll_offsets.get(key).copied())
+                    .unwrap_or(0.0);
+                let delta = reported - from;
+                if let Some(scroll) = self.smooth_scrolls.get_mut(key) {
+                    scroll.target = (scroll.target + delta).clamp(0.0, max_offset);
+                } else if delta.abs() > 0.5 {
+                    self.smooth_scrolls.insert(
+                        key,
+                        SmoothScroll {
+                            id: iced::widget::Id::new(key),
+                            current: from,
+                            target: (from + delta).clamp(0.0, max_offset),
+                            last_tick: now,
+                        },
+                    );
+                }
+                self.scroll_offsets.insert(key, from);
+                iced::widget::operation::scroll_to::<Message>(
+                    iced::widget::Id::new(key),
+                    iced::widget::scrollable::AbsoluteOffset { x: 0.0, y: from },
+                )
+            }
+            Message::NativeScrollInput(active) => {
+                self.native_scroll_input = active;
+                if active {
+                    self.smooth_scrolls.clear();
+                }
                 Task::none()
             }
             Message::ChangeTab(tab) => {
@@ -3712,11 +4410,14 @@ impl App {
                     .unwrap_or_else(Task::none)
             }
             Message::WindowCloseRequested(id) if self.launch_popup == Some(id) => {
+                if let Some(cancel) = &self.launch_cancel {
+                    cancel.store(true, Ordering::SeqCst);
+                }
                 self.launch_popup = None;
                 window::close(id)
             }
-            Message::WindowCloseRequested(id) if self.progress_popup == Some(id) => {
-                self.progress_popup = None;
+            Message::WindowCloseRequested(id) if self.progress_popups.contains_key(&id) => {
+                self.progress_popups.remove(&id);
                 window::close(id)
             }
             Message::WindowCloseRequested(id) if self.version_picker_popup == Some(id) => {
@@ -3757,7 +4458,26 @@ impl App {
             }
             Message::ToggleAccounts => {
                 self.account_menu = !self.account_menu;
-                Task::none()
+                if self.account_menu {
+                    Task::batch(
+                        self.accounts
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(index, account)| {
+                                (!self
+                                    .account_heads
+                                    .contains_key(&appearance::account_key(account)))
+                                .then(|| {
+                                    let account = account.clone();
+                                    Task::perform(fetch_player_head(account), move |result| {
+                                        Message::AvatarLoaded(index, result)
+                                    })
+                                })
+                            }),
+                    )
+                } else {
+                    Task::none()
+                }
             }
             Message::LoadActiveAvatar => self
                 .active_account
@@ -3770,51 +4490,15 @@ impl App {
                 })
                 .unwrap_or_else(Task::none),
             Message::AvatarLoaded(index, result) => {
-                if self.active_account == Some(index) {
-                    if let Ok(bytes) = result {
-                        self.player_head = Some(image::Handle::from_bytes(bytes));
+                if let (Some(account), Ok(bytes)) = (self.accounts.get(index), result) {
+                    let head = image::Handle::from_bytes(bytes);
+                    self.account_heads
+                        .insert(appearance::account_key(account), head.clone());
+                    if self.active_account == Some(index) {
+                        self.player_head = Some(head);
                         self.avatar_anim = transition(350);
                         self.avatar_anim.go_mut(true, now);
                     }
-                }
-                Task::none()
-            }
-            Message::AccountNameChanged(name) => {
-                self.account_name = name;
-                Task::none()
-            }
-            Message::AddOfflineAccount => {
-                if !self.can_add_offline_account() {
-                    self.status =
-                        lang("error.account.offline_needs_microsoft");
-                    return Task::none();
-                }
-                let name = self.account_name.trim();
-                if name.is_empty() {
-                    self.status = lang("error.account.offline_name_required");
-                } else if name.chars().count() > 16
-                    || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                {
-                    self.status = lang("error.account.offline_name_format");
-                } else {
-                    let identity = mc_launcher_core::account::Account::offline(name);
-                    self.accounts.push(Account {
-                        name: name.to_string(),
-                        kind: "Offline".into(),
-                        token: None,
-                        uuid: Some(identity.uuid().to_owned()),
-                        refresh_token: None,
-                    });
-                    self.active_account = Some(self.accounts.len() - 1);
-                    self.persist_accounts();
-                    self.account_name.clear();
-                    self.account_menu = false;
-                    self.status = lang("account.status.offline_added");
-                    let index = self.accounts.len() - 1;
-                    return Task::perform(
-                        fetch_player_head(self.accounts[index].clone()),
-                        move |result| Message::AvatarLoaded(index, result),
-                    );
                 }
                 Task::none()
             }
@@ -3824,6 +4508,15 @@ impl App {
                     self.account_menu = false;
                     self.name_draft = self.accounts[index].name.clone();
                     self.update_name_cooldown_from_cache();
+                    if let Some(head) = self
+                        .account_heads
+                        .get(&appearance::account_key(&self.accounts[index]))
+                        .cloned()
+                    {
+                        self.player_head = Some(head);
+                        self.avatar_anim = transition(350);
+                        self.avatar_anim.go_mut(true, now);
+                    }
                     let avatar_task = Task::perform(
                         fetch_player_head(self.accounts[index].clone()),
                         move |result| Message::AvatarLoaded(index, result),
@@ -4041,8 +4734,7 @@ impl App {
                     return Task::none();
                 };
                 if new_name.len() < 3 || new_name.len() > 16 {
-                    self.appearance_error =
-                        lang("error.username.format");
+                    self.appearance_error = lang("error.username.format");
                     return Task::none();
                 }
                 let account = self.accounts[index].clone();
@@ -4052,14 +4744,14 @@ impl App {
                 self.appearance_error.clear();
                 if let Some(token) = account.token {
                     self.name_changing = true;
-                    self.appearance_status = langf("username.status.changing", &[("name", &new_name)]);
+                    self.appearance_status =
+                        langf("username.status.changing", &[("name", &new_name)]);
                     let target_name = new_name.clone();
                     Task::perform(
                         appearance::change_minecraft_name(token, target_name),
                         move |res| Message::NameChangeFinished(new_name, res),
                     )
                 } else {
-                    
                     let key = appearance::account_key(&account);
                     let old_name = account.name.clone();
                     Self::push_name_history(&mut self.appearance, &key, &old_name);
@@ -4068,7 +4760,8 @@ impl App {
                     }
                     self.persist_accounts();
                     appearance::save_appearance(&self.appearance);
-                    self.appearance_status = langf("username.status.updated", &[("name", &new_name)]);
+                    self.appearance_status =
+                        langf("username.status.updated", &[("name", &new_name)]);
                     Task::none()
                 }
             }
@@ -4225,7 +4918,10 @@ impl App {
                 self.create_error.clear();
                 self.draft_instance_name.clear();
                 self.draft_instance_version = Some(
-                    self.versions.first().cloned().unwrap_or_else(|| "latest".into()),
+                    self.versions
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| "latest".into()),
                 );
                 self.draft_loader = "Vanilla".into();
                 self.draft_loader_version = None;
@@ -4236,7 +4932,9 @@ impl App {
                 self.add_essential_mods = true;
                 self.add_optional_mods = true;
                 self.recommended_names = None;
-                let version = self.selected_draft_minecraft_version().unwrap_or_else(|| "latest".into());
+                let version = self
+                    .selected_draft_minecraft_version()
+                    .unwrap_or_else(|| "latest".into());
                 Self::load_recommended_names(self.draft_loader.clone(), version)
             }
             Message::CancelCreateInstance => {
@@ -4251,7 +4949,9 @@ impl App {
             Message::DraftVersionChanged(version) => {
                 self.draft_instance_version = Some(version);
                 self.recommended_names = None;
-                let selected = self.selected_draft_minecraft_version().unwrap_or_else(|| "latest".into());
+                let selected = self
+                    .selected_draft_minecraft_version()
+                    .unwrap_or_else(|| "latest".into());
                 let names_task = Self::load_recommended_names(self.draft_loader.clone(), selected);
                 if self.draft_loader == "Vanilla" {
                     names_task
@@ -4266,7 +4966,9 @@ impl App {
                 self.loader_versions_loading = false;
                 self.loader_versions_error = None;
                 self.recommended_names = None;
-                let selected = self.selected_draft_minecraft_version().unwrap_or_else(|| "latest".into());
+                let selected = self
+                    .selected_draft_minecraft_version()
+                    .unwrap_or_else(|| "latest".into());
                 let names_task = Self::load_recommended_names(self.draft_loader.clone(), selected);
                 if self.draft_loader == "Vanilla" {
                     self.draft_loader_version = None;
@@ -4279,10 +4981,18 @@ impl App {
                 self.draft_loader_version = Some(version);
                 Task::none()
             }
-            Message::AddEssentialModsChanged(enabled) => { self.add_essential_mods = enabled; Task::none() }
-            Message::AddOptionalModsChanged(enabled) => { self.add_optional_mods = enabled; Task::none() }
+            Message::AddEssentialModsChanged(enabled) => {
+                self.add_essential_mods = enabled;
+                Task::none()
+            }
+            Message::AddOptionalModsChanged(enabled) => {
+                self.add_optional_mods = enabled;
+                Task::none()
+            }
             Message::RecommendedModNamesLoaded(loader, version, essential, optional) => {
-                if self.draft_loader == loader && self.selected_draft_minecraft_version().as_deref() == Some(version.as_str()) {
+                if self.draft_loader == loader
+                    && self.selected_draft_minecraft_version().as_deref() == Some(version.as_str())
+                {
                     self.recommended_names = Some((loader, version, essential, optional));
                 }
                 Task::none()
@@ -4325,8 +5035,7 @@ impl App {
                         .chars()
                         .all(|c| c.is_ascii_alphanumeric() || c == ' ' || c == '_' || c == '-')
                 {
-                    self.create_error =
-                        lang("error.instance.name_format");
+                    self.create_error = lang("error.instance.name_format");
                 } else if self
                     .instances
                     .iter()
@@ -4356,11 +5065,17 @@ impl App {
                         imported: false,
                     };
                     let mod_list = recommended_mods::lookup(&instance.loader, &instance.version);
-                    let mod_urls = mod_list.as_ref().map(|list| {
-                        list.essential.iter().filter(|_| self.add_essential_mods)
-                            .chain(list.optional.iter().filter(|_| self.add_optional_mods))
-                            .cloned().collect::<Vec<_>>()
-                    }).unwrap_or_default();
+                    let mod_urls = mod_list
+                        .as_ref()
+                        .map(|list| {
+                            list.essential
+                                .iter()
+                                .filter(|_| self.add_essential_mods)
+                                .chain(list.optional.iter().filter(|_| self.add_optional_mods))
+                                .cloned()
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
                     self.create_modal = false;
                     self.create_error.clear();
                     let label = if instance.loader == "Vanilla" {
@@ -4368,12 +5083,8 @@ impl App {
                     } else {
                         format!("Generating Pack Version From {}", instance.loader)
                     };
-                    let (progress, open_popup) = self.open_progress_popup(
-                        "Starting Install Process",
-                        100,
-                        label,
-                        false,
-                    );
+                    let (popup_id, progress, open_popup) =
+                        self.open_progress_popup("Starting Install Process", 100, label, false);
                     let dir = app_instance_dir(&instance.name);
                     let task = Task::perform(
                         async move {
@@ -4385,14 +5096,24 @@ impl App {
                             .await;
                             set_op_progress(&progress, 70, 100, "Starting Install Process");
                             futures_timer::Delay::new(Duration::from_millis(120)).await;
-                            let skipped = if mod_urls.is_empty() { Vec::new() } else {
+                            let skipped = if mod_urls.is_empty() {
+                                Vec::new()
+                            } else {
                                 set_op_progress(&progress, 78, 100, "Downloading Recommended Mods");
-                                recommended_mods::install_urls(mod_urls, instance.version.clone(), instance.loader.clone(), dir).await
+                                recommended_mods::install_urls(
+                                    mod_urls,
+                                    instance.version.clone(),
+                                    instance.loader.clone(),
+                                    dir.join("mods"),
+                                )
+                                .await
                             };
                             set_op_progress(&progress, 100, 100, "Starting Install Process");
                             (instance, skipped)
                         },
-                        |(instance, skipped)| Message::CreateInstanceFinished(instance, skipped),
+                        move |(instance, skipped)| {
+                            Message::CreateInstanceFinished(popup_id, instance, skipped)
+                        },
                     );
                     return Task::batch([open_popup, task]);
                 } else {
@@ -4400,7 +5121,7 @@ impl App {
                 }
                 Task::none()
             }
-            Message::CreateInstanceFinished(instance, skipped) => {
+            Message::CreateInstanceFinished(popup_id, instance, skipped) => {
                 let created_loader = instance.loader.clone();
                 let mut card = CardAnim::settled();
                 card.presence = transition(420);
@@ -4408,8 +5129,7 @@ impl App {
                 self.cards.insert(instance.name.to_lowercase(), card);
                 self.instances.push(instance);
                 if self.mod_target_instance.is_none() {
-                    self.mod_target_instance =
-                        self.instances.last().map(|item| item.name.clone());
+                    self.mod_target_instance = self.instances.last().map(|item| item.name.clone());
                     self.fabric_api_installed = self
                         .mod_target_instance
                         .as_deref()
@@ -4418,10 +5138,13 @@ impl App {
                 save_json("instances.json", &self.instances);
                 self.status = langf("instance.status.created", &[("loader", &created_loader)]);
                 if !skipped.is_empty() {
-                    self.status.push_str(&format!(" Skipped: {}", skipped.join("; ")));
-                    for reason in &skipped { append_console_log(&format!("Recommended mod skipped: {reason}")); }
+                    self.status
+                        .push_str(&format!(" Skipped: {}", skipped.join("; ")));
+                    for reason in &skipped {
+                        append_console_log(&format!("Recommended mod skipped: {reason}"));
+                    }
                 }
-                self.close_progress_popup()
+                self.close_progress_popup(popup_id)
             }
             Message::LaunchInstance(index) => {
                 if self.launch_started.is_some() {
@@ -4439,7 +5162,9 @@ impl App {
                         step: 0,
                         label: LAUNCH_STEPS[0].to_owned(),
                     }));
+                    let launch_cancel = Arc::new(AtomicBool::new(false));
                     self.launch_progress = Some(launch_progress.clone());
+                    self.launch_cancel = Some(launch_cancel.clone());
                     let (popup_id, open_popup) = window::open(window::Settings {
                         size: Size::new(390.0, 132.0),
                         min_size: Some(Size::new(390.0, 132.0)),
@@ -4460,6 +5185,7 @@ impl App {
                             account,
                             self.settings.clone(),
                             launch_progress,
+                            launch_cancel,
                         ),
                         Message::LaunchFinished,
                     );
@@ -4507,10 +5233,15 @@ impl App {
                                 instance.name.to_lowercase(),
                                 image::Handle::from_path(path),
                             );
-                            self.status = langf("instance.status.icon_saved", &[("instance", &instance.name)]);
+                            self.status = langf(
+                                "instance.status.icon_saved",
+                                &[("instance", &instance.name)],
+                            );
                         }
                     }
-                    Err(error) => self.status = langf("error.instance.icon_save_failed", &[("error", &error)]),
+                    Err(error) => {
+                        self.status = langf("error.instance.icon_save_failed", &[("error", &error)])
+                    }
                 }
                 Task::none()
             }
@@ -4528,11 +5259,20 @@ impl App {
                 if let Some(instance) = self.instances.get(index) {
                     let path = app_instance_dir(&instance.name);
                     if let Err(error) = std::fs::create_dir_all(&path) {
-                        self.status = langf("error.instance.folder_create_failed", &[("error", &error.to_string())]);
+                        self.status = langf(
+                            "error.instance.folder_create_failed",
+                            &[("error", &error.to_string())],
+                        );
                     } else if let Err(error) = open_path(&path) {
-                        self.status = langf("error.instance.folder_open_failed", &[("error", &error.to_string())]);
+                        self.status = langf(
+                            "error.instance.folder_open_failed",
+                            &[("error", &error.to_string())],
+                        );
                     } else {
-                        self.status = langf("instance.status.folder_opened", &[("instance", &instance.name)]);
+                        self.status = langf(
+                            "instance.status.folder_opened",
+                            &[("instance", &instance.name)],
+                        );
                     }
                 }
                 Task::none()
@@ -4561,8 +5301,7 @@ impl App {
                 };
                 let name = self.rename_draft.trim().to_owned();
                 if !valid_instance_name(&name) {
-                    self.rename_error =
-                        lang("error.instance.name_format");
+                    self.rename_error = lang("error.instance.name_format");
                     return Task::none();
                 }
                 if self
@@ -4596,7 +5335,10 @@ impl App {
                 }
                 if old_dir.exists() {
                     if let Err(error) = std::fs::rename(&old_dir, &new_dir) {
-                        self.rename_error = langf("error.instance.folder_rename_failed", &[("error", &error.to_string())]);
+                        self.rename_error = langf(
+                            "error.instance.folder_rename_failed",
+                            &[("error", &error.to_string())],
+                        );
                         return Task::none();
                     }
                 }
@@ -4669,7 +5411,7 @@ impl App {
                 self.exporting = true;
                 let instance_name = instance.name.clone();
                 let instance_dir = app_instance_dir(&instance.name);
-                let (progress, open_popup) = self.open_progress_popup(
+                let (popup_id, progress, open_popup) = self.open_progress_popup(
                     "Exporting Instance",
                     100,
                     "Exporting Instance. Please wait...",
@@ -4693,7 +5435,7 @@ impl App {
                         .await
                         .unwrap_or_else(|error| Err(format!("Export failed: {error}")))
                     },
-                    move |result| Message::ExportInstanceFinished(instance_name, result),
+                    move |result| Message::ExportInstanceFinished(popup_id, instance_name, result),
                 );
                 Task::batch([open_popup, task])
             }
@@ -4701,7 +5443,7 @@ impl App {
                 self.status = lang("export.status.cancelled");
                 Task::none()
             }
-            Message::ExportInstanceFinished(instance_name, result) => {
+            Message::ExportInstanceFinished(popup_id, instance_name, result) => {
                 self.exporting = false;
                 match result {
                     Ok(exported) => {
@@ -4721,7 +5463,7 @@ impl App {
                         );
                     }
                 }
-                self.close_progress_popup()
+                self.close_progress_popup(popup_id)
             }
             Message::AskDeleteInstance(index) => {
                 self.open_instance_menu = None;
@@ -4743,7 +5485,7 @@ impl App {
                 let path = app_instance_dir(&instance.name);
                 self.status = lang("instance.status.deleting");
                 self.card_anim(&instance_name).presence.go_mut(false, now);
-                let (progress, open_popup) = self.open_progress_popup(
+                let (popup_id, progress, open_popup) = self.open_progress_popup(
                     "Deleting Instance",
                     100,
                     "Deleting Instance. Please wait...",
@@ -4757,20 +5499,30 @@ impl App {
                                 let total = count_files_recursive(&path).max(1);
                                 let mut removed = 0usize;
                                 remove_dir_with_progress(&path, &mut removed, total, &progress)?;
-                                set_op_progress(&progress, total, total, "Deleting Instance. Please wait...");
+                                set_op_progress(
+                                    &progress,
+                                    total,
+                                    total,
+                                    "Deleting Instance. Please wait...",
+                                );
                             } else {
-                                set_op_progress(&progress, 100, 100, "Deleting Instance. Please wait...");
+                                set_op_progress(
+                                    &progress,
+                                    100,
+                                    100,
+                                    "Deleting Instance. Please wait...",
+                                );
                             }
                             Ok(())
                         })
                         .await
                         .map_err(|error| error.to_string())?
                     },
-                    move |result| Message::DeleteInstanceFinished(instance_name, result),
+                    move |result| Message::DeleteInstanceFinished(popup_id, instance_name, result),
                 );
                 Task::batch([open_popup, task])
             }
-            Message::LauncherUpdateFinished(result) => {
+            Message::LauncherUpdateFinished(popup_id, result) => {
                 match result {
                     Ok(true) => return iced::exit(),
                     Ok(false) => {}
@@ -4778,9 +5530,9 @@ impl App {
                         append_console_log(&format!("Launcher update check failed: {error}"));
                     }
                 }
-                self.close_progress_popup()
+                self.close_progress_popup(popup_id)
             }
-            Message::DeleteInstanceFinished(instance_name, result) => {
+            Message::DeleteInstanceFinished(popup_id, instance_name, result) => {
                 match result {
                     Ok(())
                         if self
@@ -4817,18 +5569,19 @@ impl App {
                     Ok(()) => {}
                     Err(error) => {
                         self.card_anim(&instance_name).presence.go_mut(true, now);
-                        self.status = langf("error.instance.delete_failed_detail", &[("error", &error)]);
+                        self.status =
+                            langf("error.instance.delete_failed_detail", &[("error", &error)]);
                     }
                 }
-                self.close_progress_popup()
+                self.close_progress_popup(popup_id)
             }
             Message::LaunchFinished(result) => {
                 self.launch_started = None;
                 self.launch_progress = None;
+                self.launch_cancel = None;
                 let launched = result.is_ok();
                 match result {
                     Ok((message, account, instance_name)) => {
-                        
                         if let Some(slot) = self
                             .accounts
                             .iter_mut()
@@ -4843,6 +5596,9 @@ impl App {
                         self.recent_instances.truncate(3);
                         save_json("recent_instances.json", &self.recent_instances);
                         self.status = message;
+                    }
+                    Err(error) if error == LAUNCH_CANCELLED => {
+                        self.status = lang("launch.status.cancelled");
                     }
                     Err(error) => self.status = langf("error.launch.failed", &[("error", &error)]),
                 }
@@ -4873,7 +5629,7 @@ impl App {
                 match result {
                     Ok(versions) => {
                         self.versions = versions;
-                        
+
                         if self.status == lang("version.status.loading_minecraft") {
                             self.status.clear();
                         }
@@ -4892,8 +5648,15 @@ impl App {
                 self.mod_dependency_suggestions.clear();
                 self.start_mod_search()
             }
+            Message::ModDistributorChanged(distributor) => {
+                self.mod_distributor = distributor;
+                self.mod_search_results.clear();
+                self.mod_update_keys.clear();
+                self.start_mod_search()
+            }
             Message::ModTargetInstanceChanged(instance_name) => {
                 self.fabric_api_installed = has_fabric_api(&instance_name);
+                self.installed_mod_display_cache = installed_mod_display_cache(&instance_name);
                 self.mod_target_instance = Some(instance_name);
                 self.mod_installed_files.clear();
                 self.mod_update_keys.clear();
@@ -4908,6 +5671,12 @@ impl App {
             }
             Message::DiscoverInstalledViewChanged(installed) => {
                 self.discover_installed_view = installed;
+                self.results_anim = fade_in(now);
+                Task::none()
+            }
+            Message::ToggleDiscoverFilters => {
+                self.discover_filters_open = !self.discover_filters_open;
+                self.discover_filters_anim.go_mut(self.discover_filters_open, now);
                 Task::none()
             }
             Message::UninstallDiscoveredMod(file_name) => {
@@ -4918,14 +5687,15 @@ impl App {
                         .filter(|name| name.to_string_lossy() == file_name);
                     if let Some(safe_name) = safe_name {
                         match std::fs::remove_file(mods_dir.join(safe_name)) {
-                            Ok(()) => self.mod_install_status = langf(
-                                "mod.status.uninstalled_file",
-                                &[("file", &file_name)],
-                            ),
+                            Ok(()) => {
+                                self.mod_install_status =
+                                    langf("mod.status.uninstalled_file", &[("file", &file_name)])
+                            }
                             Err(error) => self.mod_install_status = error.to_string(),
                         }
                         self.mod_installed_files
                             .retain(|_, installed| installed != &file_name);
+                        self.installed_mod_display_cache.remove(&file_name);
                         self.fabric_api_installed = has_fabric_api(instance_name);
                     }
                 }
@@ -5076,8 +5846,10 @@ impl App {
                 let replace_file = picker.replace_file;
                 let install_key = format!("{:?}:{}", project.source, project.id);
                 self.mod_installing = Some(install_key.clone());
-                self.mod_install_status =
-                    langf("mod.status.installing_project", &[("project", &project.title)]);
+                self.mod_install_status = langf(
+                    "mod.status.installing_project",
+                    &[("project", &project.title)],
+                );
                 let target_name = instance.name.clone();
                 let existing_names = self
                     .instances
@@ -5098,7 +5870,7 @@ impl App {
                         app_instance_dir(&instance.name).join("shaderpacks")
                     }
                 };
-                let (progress, open_popup) = self.open_progress_popup(
+                let (popup_id, progress, open_popup) = self.open_progress_popup(
                     format!("Installing {}", project.title),
                     100,
                     "Getting Mod Information",
@@ -5147,22 +5919,36 @@ impl App {
                         };
                         Ok((outcome, imported))
                     },
-                    move |result| Message::ModInstallFinished(install_key, target_name, result),
+                    move |result| {
+                        Message::ModInstallFinished(popup_id, install_key, target_name, result)
+                    },
                 );
                 Task::batch([close_picker, open_popup, task])
             }
-            Message::ModInstallFinished(install_key, installed_instance, result) => {
+            Message::ModInstallFinished(popup_id, install_key, installed_instance, result) => {
                 if self.mod_installing.as_deref() == Some(&install_key) {
                     self.mod_installing = None;
                     match result {
                         Ok((outcome, imported)) => {
                             let target_is_selected = self.mod_target_instance.as_deref()
                                 == Some(installed_instance.as_str());
+                            for dependency in &outcome.dependencies {
+                                if let Some(bytes) = &dependency.icon_bytes {
+                                    self.mod_icon_cache.insert(
+                                        format!("{:?}:{}", dependency.source, dependency.id),
+                                        image::Handle::from_bytes(bytes.clone()),
+                                    );
+                                }
+                            }
                             if target_is_selected
                                 && outcome.downloaded_path.parent().and_then(Path::file_name)
                                     == Some(std::ffi::OsStr::new("mods"))
                             {
                                 if let Some(file_name) = outcome.downloaded_path.file_name() {
+                                    self.installed_mod_display_cache.insert(
+                                        file_name.to_string_lossy().into_owned(),
+                                        installed_mod_display(&outcome.downloaded_path),
+                                    );
                                     self.mod_installed_files.insert(
                                         install_key.clone(),
                                         file_name.to_string_lossy().into_owned(),
@@ -5188,12 +5974,17 @@ impl App {
                                 self.instances.push(imported.instance);
                                 save_json("instances.json", &self.instances);
                                 for warning in &imported.warnings {
-                                    append_console_log(&format!("Modpack import ({instance_name}): {warning}"));
+                                    append_console_log(&format!(
+                                        "Modpack import ({instance_name}): {warning}"
+                                    ));
                                 }
-                                self.mod_install_status = langf("modpack.status.imported_with_files", &[
-                                    ("name", &instance_name),
-                                    ("count", &imported.downloaded.to_string()),
-                                ]);
+                                self.mod_install_status = langf(
+                                    "modpack.status.imported_with_files",
+                                    &[
+                                        ("name", &instance_name),
+                                        ("count", &imported.downloaded.to_string()),
+                                    ],
+                                );
                             }
                             if target_is_selected {
                                 self.mod_dependency_suggestions.retain(|project| {
@@ -5213,7 +6004,7 @@ impl App {
                         }
                         Err(error) => self.mod_install_status = error,
                     }
-                    return self.close_progress_popup();
+                    return self.close_progress_popup(popup_id);
                 }
                 Task::none()
             }
@@ -5229,9 +6020,14 @@ impl App {
             }
             Message::DeviceCodeReady(result) => match result {
                 Ok(device) => {
-                    self.status = langf("auth.prompt.device_code", &[
-                        ("url", &device.uri), ("code", &device.user_code),
-                    ]);
+                    self.status = langf("auth.prompt.enter_code", &[("code", &device.user_code)]);
+                    if let Err(error) = open_microsoft_verification_page(&device.uri) {
+                        append_console_log(&error);
+                        self.status = format!(
+                            "{error} Visit {} and enter {}.",
+                            device.uri, device.user_code
+                        );
+                    }
                     self.device_prompt = Some(device.user_code.clone());
                     Task::perform(
                         finish_microsoft_login(device),
@@ -5280,7 +6076,6 @@ impl App {
     fn load_versions() -> Task<Message> {
         Task::perform(
             async {
-                
                 let client = reqwest::Client::builder()
                     .timeout(Duration::from_secs(15))
                     .build()
@@ -5318,8 +6113,8 @@ impl App {
         if self.launch_popup == Some(id) {
             return self.launch_popup_view();
         }
-        if self.progress_popup == Some(id) {
-            return self.operation_popup_view();
+        if self.progress_popups.contains_key(&id) {
+            return self.operation_popup_view(id);
         }
         if self.version_picker_popup == Some(id) {
             return self.version_picker_popup_view();
@@ -5368,7 +6163,9 @@ impl App {
                         .on_press(Message::CancelVersionPicker)
                         .style(styles::secondary_button),
                     button(text(lang("mod.action.download")).font(quicksand()))
-                        .on_press_maybe(can_download.then_some(Message::ConfirmInstallSelectedVersion))
+                        .on_press_maybe(
+                            can_download.then_some(Message::ConfirmInstallSelectedVersion)
+                        )
                         .style(styles::primary_button),
                 ]
                 .spacing(10),
@@ -5422,7 +6219,10 @@ impl App {
         container(
             column![
                 text(title).size(16).font(semibold()),
-                text(localize(&label)).size(12).style(faded(0.78)).width(Fill),
+                text(localize(&label))
+                    .size(12)
+                    .style(faded(0.78))
+                    .width(Fill),
                 iced::widget::Space::new().height(Fill),
                 row![
                     progress_bar,
@@ -5448,10 +6248,10 @@ impl App {
         .into()
     }
 
-    fn operation_popup_view(&self) -> Element<'_, Message> {
-        let (title, label, progress) = self
-            .progress_state
-            .as_ref()
+    fn operation_popup_view(&self, id: window::Id) -> Element<'_, Message> {
+        let entry = self.progress_popups.get(&id);
+        let (title, label, progress) = entry
+            .map(|entry| &entry.state)
             .and_then(|state| {
                 state.lock().ok().map(|s| {
                     let frac = if s.indeterminate {
@@ -5463,7 +6263,8 @@ impl App {
                 })
             })
             .unwrap_or_else(|| (String::new(), String::new(), 0.0));
-        let pulse = self.progress_started.map_or(0.0, |t| {
+        let pulse = entry.map_or(0.0, |entry| {
+            let t = entry.started;
             0.5 + 0.5 * (self.now.duration_since(t).as_secs_f32() * 4.0).sin()
         });
         self.render_progress_popup(title, label, progress, pulse)
@@ -5491,14 +6292,13 @@ impl App {
         let now = self.now;
         let accent_color = self.accent_color();
 
-        
         let sidebar_p: f32 = self.sidebar_anim.interpolate(0.0, 1.0, now);
         let content_p: f32 = self.content_anim.interpolate(0.0, 1.0, now);
         let gear_angle: f32 = self.gear_anim.interpolate(0.0, FRAC_PI_4, now);
         let indicator_pos: f32 = self.indicator_anim.interpolate_with(|i| i, now);
 
         let sidebar_width = SIDEBAR_COLLAPSED + (SIDEBAR_EXPANDED - SIDEBAR_COLLAPSED) * sidebar_p;
-        
+
         let radius = if self.is_maximized {
             0.0
         } else {
@@ -5506,7 +6306,6 @@ impl App {
         };
         let win = self.window_size;
 
-        
         let titlebar = row![
             image(self.app_icon.clone()).width(32).height(32),
             text(lang("app.name.catstrolith")).size(22).font(semibold()),
@@ -5516,8 +6315,12 @@ impl App {
                 .style(move |_: &Theme| text::Style {
                     color: Some(Color::from_rgba8(0x73, 0x73, 0x73, content_p)),
                 }),
-            mouse_area(container(text(lang("ui.placeholder.empty"))).width(Fill).height(Fill))
-                .on_press(Message::WindowAction(WindowAction::Drag)),
+            mouse_area(
+                container(text(lang("ui.placeholder.empty")))
+                    .width(Fill)
+                    .height(Fill)
+            )
+            .on_press(Message::WindowAction(WindowAction::Drag)),
             button(svg(self.minimize_icon.clone()).width(16).height(16))
                 .width(44)
                 .height(36)
@@ -5537,7 +6340,6 @@ impl App {
         .spacing(8)
         .align_y(Center);
 
-        
         let icon_size = 34.0;
         let play_icon: Element<'_, Message> = image(self.play_icon.clone())
             .width(icon_size)
@@ -5551,7 +6353,7 @@ impl App {
             .width(icon_size)
             .height(icon_size)
             .into();
-        
+
         let gear_icon: Element<'_, Message> = container(
             image(self.settings_icon.clone())
                 .width(22)
@@ -5573,7 +6375,6 @@ impl App {
         .width(Fill)
         .align_x(Center);
 
-        
         let chevron = button(
             svg(self.forward_icon.clone())
                 .width(16)
@@ -5653,80 +6454,91 @@ impl App {
             container(chevron).width(Fill).height(Fill).align_y(Bottom),
         ];
 
-        let account_popup: Element<'_, Message> =
-            if let Some((_, p)) = self.account_presence.visible(now) {
-                let mut accounts =
-                    column![text(lang("account.section.accounts")).size(16).font(semibold()).style(faded(p))].spacing(8);
-                for (i, account) in self.accounts.iter().enumerate() {
-                    let account_kind = if account.kind == "Microsoft" {
-                        lang("account.type.microsoft")
+        let account_popup: Element<'_, Message> = if let Some((_, p)) =
+            self.account_presence.visible(now)
+        {
+            let mut accounts = column![
+                row![
+                    text(lang("account.section.accounts"))
+                        .size(16)
+                        .font(semibold())
+                        .style(faded(p))
+                        .width(Fill),
+                    button(
+                        row![
+                            svg(svg::Handle::from_memory(MICROSOFT_ICON))
+                                .width(16)
+                                .height(16),
+                            text(lang("account.action.sign_in_short")).font(quicksand()),
+                        ]
+                        .spacing(6)
+                        .align_y(Center),
+                    )
+                    .padding([6, 9])
+                    .on_press(Message::MicrosoftSignIn)
+                    .style(styles::faded_button(styles::primary_button, p)),
+                ]
+                .align_y(Center),
+            ]
+            .spacing(8);
+            for (i, account) in self.accounts.iter().enumerate() {
+                let account_avatar: Element<'_, Message> =
+                    if let Some(head) = self.account_heads.get(&appearance::account_key(account)) {
+                        image(head.clone())
+                            .width(28)
+                            .height(28)
+                            .content_fit(ContentFit::Contain)
+                            .filter_method(image::FilterMethod::Nearest)
+                            .into()
                     } else {
-                        lang("account.type.offline")
+                        text(account.name.chars().next().unwrap_or('?').to_string())
+                            .size(16)
+                            .font(semibold())
+                            .into()
                     };
-                    accounts = accounts.push(
-                        button(text(langf("account.label.name_kind", &[("name", &account.name), ("kind", &account_kind)])))
-                            .width(Fill)
-                            .on_press(Message::SelectAccount(i))
-                            .style(styles::faded_button(styles::sidebar, p)),
-                    );
-                }
-                let allow_offline = self.can_add_offline_account();
-                let offline_input = if allow_offline {
-                    text_input(&lang("account.field.offline_player_name"), &self.account_name)
-                        .on_input(Message::AccountNameChanged)
-                        .padding(9)
-                        .style(styles::input)
-                } else {
-                    text_input(&lang("account.field.offline_player_name"), &self.account_name)
-                        .padding(9)
-                        .style(styles::input)
-                };
-                accounts = accounts.push(offline_input);
                 accounts = accounts.push(
-                    button(text(lang("account.action.add_offline")).font(quicksand()))
-                        .on_press_maybe(allow_offline.then_some(Message::AddOfflineAccount))
-                        .style(styles::faded_button(styles::primary_button, p)),
+                    button(
+                        row![account_avatar, text(&account.name).size(14)]
+                            .spacing(10)
+                            .align_y(Center),
+                    )
+                    .width(Fill)
+                    .padding([6, 8])
+                    .on_press(Message::SelectAccount(i))
+                    .style(styles::faded_button(styles::sidebar, p)),
                 );
-                if !allow_offline {
-                    accounts = accounts.push(
-                        text(lang("account.hint.sign_in_first_offline"))
-                            .size(11)
-                            .style(faded(p * 0.65)),
-                    );
-                }
-                accounts = accounts.push(
-                    button(text(lang("account.action.sign_in_microsoft")).font(quicksand()))
-                        .on_press(Message::MicrosoftSignIn)
-                        .style(styles::faded_button(styles::primary_button, p)),
-                );
-                if let Some(code) = &self.device_prompt {
-                    accounts = accounts.push(text(langf("auth.prompt.device_code_short", &[("code", code)])));
-                }
-                if !self.status.is_empty() {
-                    accounts = accounts.push(text(localize(&self.status)).size(13));
-                }
-                opaque(
-                    container(accounts)
-                        .width(280)
-                        .padding(12)
-                        .style(styles::faded_container(styles::popup, p)),
-                )
-            } else {
-                container(text(lang("ui.placeholder.empty"))).into()
-            };
+            }
+            if let Some(code) = &self.device_prompt {
+                accounts = accounts.push(text(langf("auth.prompt.enter_code", &[("code", code)])));
+            }
+            if !self.status.is_empty() {
+                accounts = accounts.push(text(localize(&self.status)).size(13));
+            }
+            opaque(
+                container(accounts)
+                    .width(280)
+                    .padding(12)
+                    .style(styles::faded_container(styles::popup, p)),
+            )
+        } else {
+            container(text(lang("ui.placeholder.empty"))).into()
+        };
 
         let stretch = (tab_index(&self.name) as f32 - indicator_pos)
             .abs()
             .min(1.0)
             * 18.0;
         let indicator_y = indicator_pos * (NAV_BUTTON_HEIGHT + NAV_SPACING) + 10.0 - stretch / 2.0;
-        let indicator = container(container(text(lang("ui.placeholder.empty"))).width(3).height(24.0 + stretch).style(
-            move |_: &Theme| container::Style {
-                background: Some(accent_color.into()),
-                border: iced::border::rounded(2),
-                ..container::Style::default()
-            },
-        ))
+        let indicator = container(
+            container(text(lang("ui.placeholder.empty")))
+                .width(3)
+                .height(24.0 + stretch)
+                .style(move |_: &Theme| container::Style {
+                    background: Some(accent_color.into()),
+                    border: iced::border::rounded(2),
+                    ..container::Style::default()
+                }),
+        )
         .padding(Padding::new(0.0).top(indicator_y))
         .width(6)
         .height(Fill);
@@ -5759,7 +6571,7 @@ impl App {
                 })
                 .take(3)
                 .collect::<Vec<_>>();
-            let mut quick_list = column![].spacing(2).width(Fill);
+            let mut quick_list = column![].spacing(15).width(Fill);
             for &index in &quick_instances {
                 let instance = &self.instances[index];
                 let menu_p = self
@@ -5836,9 +6648,12 @@ impl App {
                 let tile = container(
                     container(
                         row![
-                            image(self.icon_for(instance)).width(38).height(38),
+                            image(self.icon_for(instance))
+                                .width(38)
+                                .height(38)
+                                .border_radius(10.0),
                             column![
-                                text(&instance.name).size(17.5).font(semibold()),
+                                text(&instance.name).size(15).font(semibold()),
                                 text(format!("{} - {}", instance.loader, instance.version))
                                     .size(13.75),
                             ]
@@ -5862,7 +6677,7 @@ impl App {
                         .spacing(9)
                         .align_y(Center),
                     )
-                        .height(54)
+                    .height(54)
                     .align_y(Center),
                 )
                 .width(Fill)
@@ -5978,7 +6793,8 @@ impl App {
                 } else {
                     Space::new().into()
                 };
-                let card = container(column![
+                let card = container(
+                    column![
                         image(self.icon_for(instance))
                             .width(Fill)
                             .height(tile_size)
@@ -6099,31 +6915,51 @@ impl App {
                 column![
                     container({
                         let mut library = column![
-                            text(lang("instance.section.quick_play")).size(19).font(semibold()),
-                            quick_section,
+                            button(
+                                text(lang("instance.section.quick_play"))
+                                    .size(25)
+                                    .font(semibold()),
+                            )
+                            .on_press(Message::ToggleQuickPlay)
+                            .padding(0)
+                            .style(styles::text_tab(!self.quick_play_collapsed)),
+                        ]
+                        .spacing(12);
+                        if !self.quick_play_collapsed {
+                            library = library.push(quick_section);
+                        }
+                        library = library.push(
                             row![
-                                text(lang("nav.tab.library")).size(19).font(semibold()),
+                                text(lang("nav.tab.library")).size(25).font(semibold()),
                                 iced::widget::Space::new().width(Fill),
-                                button(text(if self.importing {
-                                    lang("import.status.importing")
-                                } else {
-                                    lang("import.action.instance")
-                                }).font(quicksand()))
-                                    .on_press_maybe(
-                                        (!self.importing).then_some(Message::ChooseImportPack)
-                                    )
-                                    .padding([9, 16])
-                                    .style(styles::secondary_button),
-                                button(text(lang("instance.action.create_button")).font(quicksand()))
-                                    .on_press(Message::OpenCreateInstance)
-                                    .style(styles::primary_button),
+                                button(
+                                    text(if self.importing {
+                                        lang("import.status.importing")
+                                    } else {
+                                        lang("import.action.instance")
+                                    })
+                                    .font(quicksand())
+                                )
+                                .on_press_maybe(
+                                    (!self.importing).then_some(Message::ChooseImportPack)
+                                )
+                                .padding([9, 16])
+                                .style(styles::secondary_button),
+                                button(
+                                    text(lang("instance.action.create_button")).font(quicksand())
+                                )
+                                .on_press(Message::OpenCreateInstance)
+                                .style(styles::primary_button),
                             ]
                             .align_y(Center)
                             .spacing(8),
-                        ];
+                        );
                         if !self.import_status.is_empty() {
-                            library = library
-                                .push(text(localize(&self.import_status)).size(12).style(faded(0.8)));
+                            library = library.push(
+                                text(localize(&self.import_status))
+                                    .size(12)
+                                    .style(faded(0.8)),
+                            );
                         }
                         library.push(library_rows).spacing(12).width(Fill)
                     })
@@ -6133,6 +6969,8 @@ impl App {
                 .spacing(0)
                 .width(Fill),
             )
+            .id(iced::widget::Id::new("instance-library"))
+            .on_scroll(|viewport| scroll_changed("instance-library", viewport))
             .direction(iced::widget::scrollable::Direction::Vertical(
                 iced::widget::scrollable::Scrollbar::hidden(),
             ))
@@ -6149,58 +6987,73 @@ impl App {
                 .as_deref()
                 .and_then(|name| self.instances.iter().find(|instance| instance.name == name));
             let can_install = selected_instance.is_some_and(|instance| {
-                self.mod_project_type != mod_browser::ProjectType::Mod || instance.loader != "Vanilla"
+                self.mod_project_type != mod_browser::ProjectType::Mod
+                    || instance.loader != "Vanilla"
             });
-            let dependency_section: Option<Element<'_, Message>> =
-                if self.mod_project_type == mod_browser::ProjectType::Mod
-                    && !self.mod_dependency_suggestions.is_empty() {
-                    let mut dependencies =
-                        column![text(lang("mod.section.required_dependencies")).size(18).font(semibold()),]
-                            .spacing(10);
-                    for dependency in &self.mod_dependency_suggestions {
-                        let dependency_key = format!("{:?}:{}", dependency.source, dependency.id);
-                        let icon = self
-                            .mod_icon_cache
-                            .get(&dependency_key)
-                            .cloned()
-                            .unwrap_or_else(|| self.instance_icon.clone());
-                        dependencies = dependencies.push(
-                            container(
-                                row![
-                                    image(icon)
-                                        .width(40)
-                                        .height(40)
-                                        .content_fit(ContentFit::Contain),
-                                    column![
-                                        text(&dependency.title).size(15).font(semibold()),
-                                        text(langf("mod.status.dependency_required", &[("source", &dependency.source.label())]))
-                                        .size(12)
-                                        .style(faded(0.68)),
-                                    ]
-                                    .spacing(4)
-                                    .width(Fill),
-                                    button(text(lang("mod.action.view")))
-                                        .on_press(Message::OpenModPage(dependency.page_url.clone()))
-                                        .style(styles::secondary_button),
-                                    button(text(lang("mod.action.add_dependency")).font(quicksand()))
-                                        .on_press_maybe(
-                                            (can_install && self.mod_installing.is_none())
-                                                .then(|| Message::InstallMod(dependency.clone())),
-                                        )
-                                        .style(styles::primary_button),
+            let dependency_section: Option<Element<'_, Message>> = if self.mod_project_type
+                == mod_browser::ProjectType::Mod
+                && self.mod_dependency_suggestions.iter().any(|dependency| {
+                    selected_instance.map_or(true, |instance| {
+                        installed_mod_file(&instance.name, dependency).is_none()
+                    })
+                }) {
+                let mut dependencies = column![
+                    text(lang("mod.section.required_dependencies"))
+                        .size(26)
+                        .font(semibold()),
+                ]
+                .spacing(10);
+                for dependency in self.mod_dependency_suggestions.iter().filter(|dependency| {
+                    selected_instance.map_or(true, |instance| {
+                        installed_mod_file(&instance.name, dependency).is_none()
+                    })
+                }) {
+                    let dependency_key = format!("{:?}:{}", dependency.source, dependency.id);
+                    let icon = self
+                        .mod_icon_cache
+                        .get(&dependency_key)
+                        .cloned()
+                        .unwrap_or_else(|| self.instance_icon.clone());
+                    dependencies = dependencies.push(
+                        container(
+                            row![
+                                image(icon)
+                                    .width(40)
+                                    .height(40)
+                                    .content_fit(ContentFit::Contain),
+                                column![
+                                    text(&dependency.title).size(15).font(semibold()),
+                                    text(langf(
+                                        "mod.status.dependency_required",
+                                        &[("source", &dependency.source.label())]
+                                    ))
+                                    .size(12)
+                                    .style(faded(0.68)),
                                 ]
-                                .spacing(10)
-                                .align_y(Center),
-                            )
-                            .width(Fill)
-                            .padding(10)
-                            .style(styles::library_card),
-                        );
-                    }
-                    Some(container(dependencies).width(Fill).into())
-                } else {
-                    None
-                };
+                                .spacing(4)
+                                .width(Fill),
+                                button(text(lang("mod.action.view")))
+                                    .on_press(Message::OpenModPage(dependency.page_url.clone()))
+                                    .style(styles::secondary_button),
+                                button(text(lang("mod.action.add_dependency")).font(quicksand()))
+                                    .on_press_maybe(
+                                        (can_install && self.mod_installing.is_none())
+                                            .then(|| Message::InstallMod(dependency.clone())),
+                                    )
+                                    .style(styles::primary_button),
+                            ]
+                            .spacing(10)
+                            .align_y(Center),
+                        )
+                        .width(Fill)
+                        .padding(10)
+                        .style(styles::library_card),
+                    );
+                }
+                Some(container(dependencies).width(Fill).into())
+            } else {
+                None
+            };
             let mut results = column![].spacing(10);
             let results_p: f32 = self.results_anim.interpolate(0.0, 1.0, now);
             let shown = self
@@ -6240,8 +7093,12 @@ impl App {
                     match self.mod_project_type {
                         mod_browser::ProjectType::Mod => lang("mod.action.add_to_instance"),
                         mod_browser::ProjectType::Modpack => lang("mod.action.install_modpack"),
-                        mod_browser::ProjectType::Resourcepack => lang("mod.action.install_resourcepack"),
-                        mod_browser::ProjectType::Shaderpack => lang("mod.action.install_shaderpack"),
+                        mod_browser::ProjectType::Resourcepack => {
+                            lang("mod.action.install_resourcepack")
+                        }
+                        mod_browser::ProjectType::Shaderpack => {
+                            lang("mod.action.install_shaderpack")
+                        }
                     }
                 };
                 results = results.push(
@@ -6262,10 +7119,13 @@ impl App {
                                 ]
                                 .spacing(10)
                                 .align_y(Center),
-                                text(langf("mod.info.author_downloads", &[
-                                    ("author", &project.author),
-                                    ("count", &project.downloads.to_string()),
-                                ]))
+                                text(langf(
+                                    "mod.info.author_downloads",
+                                    &[
+                                        ("author", &project.author),
+                                        ("count", &project.downloads.to_string()),
+                                    ]
+                                ))
                                 .size(12)
                                 .style(faded(p * 0.65)),
                                 text(&project.description).size(13).style(faded(p * 0.8)),
@@ -6273,9 +7133,12 @@ impl App {
                             .spacing(5)
                             .width(Fill),
                             row![
-                                button(text(langf("mod.action.view_type", &[("type", &self.mod_project_type.singular())])))
-                                    .on_press(Message::OpenModPage(project.page_url.clone()))
-                                    .style(styles::faded_button(styles::secondary_button, p)),
+                                button(text(langf(
+                                    "mod.action.view_type",
+                                    &[("type", &self.mod_project_type.singular())]
+                                )))
+                                .on_press(Message::OpenModPage(project.page_url.clone()))
+                                .style(styles::faded_button(styles::secondary_button, p)),
                                 button(text(install_label).font(quicksand()))
                                     .on_press_maybe(if let Some(path) = &installed_file {
                                         if has_update {
@@ -6309,7 +7172,13 @@ impl App {
                 );
             }
             if self.mod_search_loading {
-                results = results.push(text(langf("mod.status.searching_type", &[("type", &self.mod_project_type.label())])).size(13));
+                results = results.push(
+                    text(langf(
+                        "mod.status.searching_type",
+                        &[("type", &self.mod_project_type.label())],
+                    ))
+                    .size(13),
+                );
                 let t = now.duration_since(self.search_started).as_secs_f32();
                 for i in 0..3 {
                     let glow = 0.5 + 0.5 * (t * 4.0 - i as f32 * 0.7).sin();
@@ -6321,29 +7190,39 @@ impl App {
                     );
                 }
             } else if self.mod_search_results.is_empty() {
-                results = results.push(text(langf("mod.status.no_type_found", &[("type", &self.mod_project_type.label().to_lowercase())])).size(13));
+                results = results.push(
+                    text(langf(
+                        "mod.status.no_type_found",
+                        &[("type", &self.mod_project_type.label().to_lowercase())],
+                    ))
+                    .size(13),
+                );
             }
-            let search_placeholder = langf("mod.action.search_type", &[("type", &self.mod_project_type.label().to_lowercase())]);
-            let mut filters = row![
-                pick_list(
-                    vec![
-                        mod_browser::ProjectType::Mod,
-                        mod_browser::ProjectType::Modpack,
-                        mod_browser::ProjectType::Resourcepack,
-                        mod_browser::ProjectType::Shaderpack,
-                    ],
-                    Some(self.mod_project_type),
-                    Message::ModProjectTypeChanged,
-                )
-                .padding(9)
-                .style(styles::picker)
-                .menu_style(styles::menu)
-                .width(150),
-            ];
-            if self.mod_project_type != mod_browser::ProjectType::Modpack
-                || self.discover_installed_view
-            {
-                filters = filters.push(
+            let search_placeholder = langf(
+                "mod.action.search_type",
+                &[("type", &self.mod_project_type.label().to_lowercase())],
+            );
+            let selectors = row![
+                column![
+                    text("Mod type").size(11).style(faded(0.65)),
+                    pick_list(
+                        vec![
+                            mod_browser::ProjectType::Mod,
+                            mod_browser::ProjectType::Modpack,
+                            mod_browser::ProjectType::Resourcepack,
+                            mod_browser::ProjectType::Shaderpack,
+                        ],
+                        Some(self.mod_project_type),
+                        Message::ModProjectTypeChanged,
+                    )
+                    .padding(9)
+                    .style(styles::picker)
+                    .menu_style(styles::menu)
+                    .width(170),
+                ]
+                .spacing(4),
+                column![
+                    text("Instance").size(11).style(faded(0.65)),
                     pick_list(
                         instance_names,
                         self.mod_target_instance.clone(),
@@ -6354,50 +7233,70 @@ impl App {
                     .style(styles::picker)
                     .menu_style(styles::menu)
                     .width(200),
-                );
-            }
-            filters = filters
-                .push(
+                ]
+                .spacing(4),
+                column![
+                    text("Mod distributor").size(11).style(faded(0.65)),
+                    pick_list(
+                        vec![mod_browser::Source::Modrinth, mod_browser::Source::CurseForge],
+                        Some(self.mod_distributor),
+                        Message::ModDistributorChanged,
+                    )
+                    .padding(9)
+                    .style(styles::picker)
+                    .menu_style(styles::menu)
+                    .width(190),
+                ]
+                .spacing(4),
+            ]
+            .spacing(10)
+            .align_y(Center);
+            let filters = row![
                     text_input(&search_placeholder, &self.mod_search_query)
                         .on_input(Message::ModSearchQueryChanged)
                         .padding(9)
                         .style(styles::input)
                         .on_submit(Message::SearchMods)
                         .width(Fill),
-                )
-                .push(
                     button(text(lang("ui.action.search")).font(quicksand()))
                         .on_press(Message::SearchMods)
                         .style(styles::primary_button),
-                )
+                ]
                 .spacing(10)
                 .align_y(Center);
             let mut mod_page = column![
-                text(lang(title))
-                    .size(28)
-                    .font(semibold())
-                    .style(faded(content_p)),
-                text(lang(hint)).size(15).style(faded(content_p * 0.6)),
-                filters,
-            ]
-            .spacing(12);
-            mod_page = mod_page.push(
                 row![
                     button(text(lang("mod.tab.browse")))
                         .on_press(Message::DiscoverInstalledViewChanged(false))
-                        .style(styles::faded_button(
-                            styles::secondary_button,
-                            if self.discover_installed_view { 0.65 } else { 1.0 },
-                        )),
+                        .style(styles::text_tab(!self.discover_installed_view)),
                     button(text(lang("mod.tab.installed")))
                         .on_press(Message::DiscoverInstalledViewChanged(true))
-                        .style(styles::faded_button(
-                            styles::secondary_button,
-                            if self.discover_installed_view { 1.0 } else { 0.65 },
-                        )),
+                        .style(styles::text_tab(self.discover_installed_view)),
+                    button(text("Filters and Instance"))
+                        .on_press(Message::ToggleDiscoverFilters)
+                        .style(styles::text_tab(self.discover_filters_open)),
                 ]
                 .spacing(8),
-            );
+            ]
+            .spacing(12);
+            if self.discover_filters_open || self.discover_filters_anim.is_animating(now) {
+                let filters_p = self
+                    .discover_filters_anim
+                    .interpolate(0.0, 1.0, now);
+                mod_page = mod_page.push(
+                    container(selectors)
+                        .width(Fill)
+                        .padding(
+                            Padding::new(10.0)
+                                .top(10.0 + 8.0 * (1.0 - filters_p)),
+                        )
+                        .style(styles::faded_container(
+                            styles::library_card,
+                            filters_p,
+                        )),
+                );
+            }
+            mod_page = mod_page.push(filters);
             if self.mod_project_type == mod_browser::ProjectType::Mod
                 && selected_instance.is_some_and(|instance| instance.loader == "Fabric")
                 && !self.fabric_api_installed
@@ -6465,47 +7364,78 @@ impl App {
                         })
                         .collect::<Vec<_>>();
                     if files.is_empty() {
-                        installed = installed.push(text(lang("mod.status.no_installed_mods")).size(13));
+                        installed =
+                            installed.push(text(lang("mod.status.no_installed_mods")).size(13));
                     }
-                    for file_name in files {
+                    for (i, file_name) in files.into_iter().enumerate() {
+                        let p = ((results_p - 0.08 * i.min(5) as f32) / 0.6).clamp(0.0, 1.0);
+                        let display = self.installed_mod_display_cache.get(&file_name);
+                        let name = display
+                            .map(|item| item.name.clone())
+                            .unwrap_or_else(|| file_name.clone());
+                        let mut mod_row = row![].spacing(12).align_y(Center);
+                        if let Some(icon) = display.and_then(|item| item.icon.clone()) {
+                            mod_row = mod_row.push(
+                                image(icon)
+                                    .width(40)
+                                    .height(40)
+                                    .content_fit(ContentFit::Contain)
+                                    .opacity(p),
+                            );
+                        }
+                        mod_row = mod_row.push(text(name).size(14).width(Fill).style(faded(p)));
                         installed = installed.push(
                             container(
-                                row![
-                                    text(file_name.clone()).size(14).width(Fill),
+                                mod_row.push(
                                     button(text(lang("mod.action.uninstall")))
-                                        .on_press(Message::UninstallDiscoveredMod(file_name.clone()))
+                                        .on_press(Message::UninstallDiscoveredMod(
+                                            file_name.clone(),
+                                        ))
                                         .style(styles::secondary_button),
-                                ]
-                                .spacing(12)
-                                .align_y(Center),
+                                ),
                             )
                             .width(Fill)
                             .padding(10)
-                            .style(styles::library_card),
+                            .style(styles::library_card_animated(p, 0.0)),
                         );
                     }
                 } else {
-                    installed = installed.push(text(lang("mod.hint.create_instance_first")).size(13));
+                    installed =
+                        installed.push(text(lang("mod.hint.create_instance_first")).size(13));
                 }
                 mod_page = mod_page.push(
                     scrollable(installed)
+                        .id(iced::widget::Id::new("discover-installed"))
+                        .on_scroll(|viewport| scroll_changed("discover-installed", viewport))
+                        .direction(thin_vertical_scrollbar())
                         .height(Fill)
                         .style(styles::scrollable_style),
                 );
                 mod_page.into()
             } else {
-            if !self.mod_search_error.is_empty() {
-                mod_page = mod_page.push(text(localize(&self.mod_search_error)).size(12).style(faded(0.75)));
-            }
-            if !self.mod_install_status.is_empty() {
-                mod_page = mod_page.push(text(localize(&self.mod_install_status)).size(13));
-            }
-            if let Some(dependency_section) = dependency_section {
-                mod_page = mod_page.push(dependency_section);
-            }
-            mod_page
-                .push(scrollable(results).height(Fill).style(styles::scrollable_style))
-                .into()
+                if !self.mod_search_error.is_empty() {
+                    mod_page = mod_page.push(
+                        text(localize(&self.mod_search_error))
+                            .size(12)
+                            .style(faded(0.75)),
+                    );
+                }
+                if !self.mod_install_status.is_empty() {
+                    mod_page = mod_page.push(text(localize(&self.mod_install_status)).size(13));
+                }
+                if let Some(dependency_section) = dependency_section {
+                    mod_page = mod_page.push(dependency_section);
+                }
+                mod_page
+                    .push(
+                        scrollable(results)
+                            .id(iced::widget::Id::new("discover-results"))
+                            .on_scroll(|viewport| scroll_changed("discover-results", viewport))
+                            .direction(thin_vertical_scrollbar())
+                            .height(Fill)
+                            .style(styles::scrollable_style),
+                    )
+                    .into()
             }
         } else if self.name == "Configuration" {
             let toggle_label = if self.settings.hide_to_tray_on_launch {
@@ -6518,17 +7448,23 @@ impl App {
             } else {
                 "No"
             };
-            let java_label = if self.settings.install_java_if_missing { "Yes" } else { "No" };
-            let sync_label = if self.settings.synchronize_servers { "Yes" } else { "No" };
+            let java_label = if self.settings.install_java_if_missing {
+                "Yes"
+            } else {
+                "No"
+            };
+            let sync_label = if self.settings.synchronize_servers {
+                "Yes"
+            } else {
+                "No"
+            };
             let mut settings_page = column![
-                text(lang(title)).size(28).font(semibold()).style(faded(content_p)),
-                text(lang("settings.hint.overview"))
-                    .size(15)
-                    .style(faded(content_p * 0.6)),
                 container(
                     row![
                         column![
-                            text(lang("settings.launch.hide_to_tray")).size(15).font(semibold()),
+                            text(lang("settings.launch.hide_to_tray"))
+                                .size(15)
+                                .font(semibold()),
                             text(lang("settings.launch.hide_to_tray_hint"))
                                 .size(12)
                                 .style(faded(0.65)),
@@ -6548,8 +7484,12 @@ impl App {
                 container(
                     row![
                         column![
-                            text(lang("settings.appearance.theme")).size(15).font(semibold()),
-                            text(lang("settings.appearance.theme_hint")).size(12).style(faded(0.65)),
+                            text(lang("settings.appearance.theme"))
+                                .size(15)
+                                .font(semibold()),
+                            text(lang("settings.appearance.theme_hint"))
+                                .size(12)
+                                .style(faded(0.65)),
                         ]
                         .spacing(4)
                         .width(Fill),
@@ -6572,7 +7512,9 @@ impl App {
                 container(
                     row![
                         column![
-                            text(lang("settings.memory.allocated_ram")).size(15).font(semibold()),
+                            text(lang("settings.memory.allocated_ram"))
+                                .size(15)
+                                .font(semibold()),
                             text(lang("settings.memory.allocated_ram_hint"))
                                 .size(12)
                                 .style(faded(0.65)),
@@ -6594,7 +7536,9 @@ impl App {
                 container(
                     row![
                         column![
-                            text(lang("settings.java.install_if_needed")).size(15).font(semibold()),
+                            text(lang("settings.java.install_if_needed"))
+                                .size(15)
+                                .font(semibold()),
                             text(lang("settings.java.install_if_needed_hint"))
                                 .size(12)
                                 .style(faded(0.65)),
@@ -6614,7 +7558,9 @@ impl App {
                 container(
                     row![
                         column![
-                            text(lang("settings.launch.open_console")).size(15).font(semibold()),
+                            text(lang("settings.launch.open_console"))
+                                .size(15)
+                                .font(semibold()),
                             text(lang("settings.launch.open_console_hint"))
                                 .size(12)
                                 .style(faded(0.65)),
@@ -6634,7 +7580,9 @@ impl App {
                 container(
                     row![
                         column![
-                            text(lang("settings.sync.enabled")).size(15).font(semibold()),
+                            text(lang("settings.sync.enabled"))
+                                .size(15)
+                                .font(semibold()),
                             text(lang("settings.sync.enabled_hint"))
                                 .size(12)
                                 .style(faded(0.65)),
@@ -6664,14 +7612,17 @@ impl App {
                         ]
                         .spacing(4)
                         .width(Fill),
-                        button(text(if self.importing {
-                            lang("import.status.importing")
-                        } else {
-                            lang("import.action.choose_folder")
-                        }).font(quicksand()))
-                            .on_press_maybe((!self.importing).then_some(Message::ChooseImportFolder))
-                            .padding([9, 16])
-                            .style(styles::primary_button),
+                        button(
+                            text(if self.importing {
+                                lang("import.status.importing")
+                            } else {
+                                lang("import.action.choose_folder")
+                            })
+                            .font(quicksand())
+                        )
+                        .on_press_maybe((!self.importing).then_some(Message::ChooseImportFolder))
+                        .padding([9, 16])
+                        .style(styles::primary_button),
                     ]
                     .spacing(16)
                     .align_y(Center),
@@ -6681,13 +7632,19 @@ impl App {
                 .style(styles::library_card),
             );
             if !self.import_status.is_empty() {
-                settings_page =
-                    settings_page.push(text(localize(&self.import_status)).size(12).style(faded(0.8)));
+                settings_page = settings_page.push(
+                    text(localize(&self.import_status))
+                        .size(12)
+                        .style(faded(0.8)),
+                );
             }
             if !self.settings_error.is_empty() {
                 settings_page = settings_page.push(text(localize(&self.settings_error)).size(12));
             }
             scrollable(settings_page)
+                .id(iced::widget::Id::new("configuration"))
+                .on_scroll(|viewport| scroll_changed("configuration", viewport))
+                .direction(thin_vertical_scrollbar())
                 .height(Fill)
                 .style(styles::scrollable_style)
                 .into()
@@ -6721,7 +7678,7 @@ impl App {
 
             let header = row![
                 text(lang("skin.section.customize"))
-                    .size(26)
+                    .size(25)
                     .font(semibold())
                     .style(faded(content_p))
                     .width(Fill),
@@ -6785,11 +7742,11 @@ impl App {
                     Some(cache) if cache.entries.is_empty() => {
                         if let Some(ref err) = cache.error {
                             skin_grid = skin_grid.push(
-                                container(
-                                    text(err.clone()).size(13).style(|_: &Theme| text::Style {
+                                container(text(err.clone()).size(13).style(|_: &Theme| {
+                                    text::Style {
                                         color: Some(Color::from_rgba8(255, 110, 115, 1.0)),
-                                    }),
-                                )
+                                    }
+                                }))
                                 .width(Fill)
                                 .padding(20)
                                 .style(styles::library_card),
@@ -6809,11 +7766,12 @@ impl App {
                     }
                     Some(cache) => {
                         if let Some(ref err) = cache.error {
-                            skin_grid = skin_grid.push(
-                                text(err.clone()).size(12).style(|_: &Theme| text::Style {
-                                    color: Some(Color::from_rgba8(255, 110, 115, 1.0)),
-                                }),
-                            );
+                            skin_grid =
+                                skin_grid.push(text(err.clone()).size(12).style(|_: &Theme| {
+                                    text::Style {
+                                        color: Some(Color::from_rgba8(255, 110, 115, 1.0)),
+                                    }
+                                }));
                         }
                         let mut current_row = row![].spacing(10).width(Fill);
                         let mut count = 0;
@@ -6850,22 +7808,17 @@ impl App {
                             .align_y(Center);
                             if is_active {
                                 meta_row = meta_row.push(
-                                    container(
-                                        text("Active")
-                                            .size(10)
-                                            .font(semibold())
-                                            .style(|theme: &Theme| text::Style {
-                                                color: Some(theme.palette().primary),
-                                            }),
-                                    )
+                                    container(text("Active").size(10).font(semibold()).style(
+                                        |theme: &Theme| text::Style {
+                                            color: Some(theme.palette().primary),
+                                        },
+                                    ))
                                     .padding([1, 5]),
                                 );
                             }
                             let tile = container(
                                 button(
-                                    column![preview_widget, meta_row]
-                                        .spacing(4)
-                                        .align_x(Center),
+                                    column![preview_widget, meta_row].spacing(4).align_x(Center),
                                 )
                                 .on_press(Message::UseLabySkin(entry.clone()))
                                 .padding(0)
@@ -6929,10 +7882,13 @@ impl App {
             let skin_section = row![
                 container(
                     scrollable(skin_grid)
+                        .id(iced::widget::Id::new("skin-grid"))
+                        .on_scroll(|viewport| scroll_changed("skin-grid", viewport))
+                        .direction(thin_vertical_scrollbar())
                         .height(395)
                         .style(styles::scrollable_style),
                 )
-                    .width(Fill),
+                .width(Fill),
                 big_preview_card,
             ]
             .spacing(16)
@@ -7028,7 +7984,7 @@ impl App {
                 separator,
                 Space::new().height(4),
                 text(lang("username.dialog.title"))
-                    .size(26)
+                    .size(25)
                     .font(semibold())
                     .style(faded(content_p)),
                 centered_name_row,
@@ -7050,35 +8006,40 @@ impl App {
 
             if !self.appearance_error.is_empty() {
                 page_col = page_col.push(
-                    container(
-                        text(localize(&self.appearance_error))
-                            .size(12)
-                            .style(|_: &Theme| text::Style {
-                                color: Some(Color::from_rgba8(255, 110, 115, 1.0)),
-                            }),
-                    )
+                    container(text(localize(&self.appearance_error)).size(12).style(
+                        |_: &Theme| text::Style {
+                            color: Some(Color::from_rgba8(255, 110, 115, 1.0)),
+                        },
+                    ))
                     .width(Fill)
                     .center_x(Fill),
                 );
             } else if !self.appearance_status.is_empty() {
                 page_col = page_col.push(
-                    container(text(localize(&self.appearance_status)).size(12).style(faded(0.75)))
-                        .width(Fill)
-                        .center_x(Fill),
+                    container(
+                        text(localize(&self.appearance_status))
+                            .size(12)
+                            .style(faded(0.75)),
+                    )
+                    .width(Fill)
+                    .center_x(Fill),
                 );
             }
 
             scrollable(page_col)
+                .id(iced::widget::Id::new("appearance-page"))
+                .on_scroll(|viewport| scroll_changed("appearance-page", viewport))
+                .direction(thin_vertical_scrollbar())
                 .height(Fill)
                 .style(styles::scrollable_style)
                 .into()
         } else {
             column![
                 text(lang(title))
-                    .size(28)
+                    .size(22)
                     .font(semibold())
                     .style(faded(content_p)),
-                text(lang(hint)).size(15).style(faded(content_p * 0.6))
+                text(lang(hint)).size(30).style(faded(content_p * 0.6))
             ]
             .spacing(6)
             .into()
@@ -7120,13 +8081,11 @@ impl App {
         )
         .on_press(Message::DismissPopups);
 
-        
         let outline = container(text(lang("ui.placeholder.empty")))
             .width(Fill)
             .height(Fill)
             .style(styles::window_outline(radius));
 
-        
         let texture = image(self.texture.clone())
             .width(Fill)
             .height(Fill)
@@ -7134,8 +8093,6 @@ impl App {
             .opacity(TEXTURE_OPACITY)
             .border_radius(radius);
 
-        
-        
         let account_overlay = container(account_popup)
             .padding({
                 let p = self.account_presence.anim.interpolate(0.0, 1.0, now);
@@ -7166,7 +8123,10 @@ impl App {
                     .align_y(Top)
                     .into()
             } else {
-                container(text(lang("ui.placeholder.empty"))).width(Fill).height(Fill).into()
+                container(text(lang("ui.placeholder.empty")))
+                    .width(Fill)
+                    .height(Fill)
+                    .into()
             };
         let create_overlay: Element<'_, Message> = if let Some((_, p)) =
             self.create_presence.visible(now)
@@ -7181,38 +8141,78 @@ impl App {
                 .map(str::to_owned)
                 .collect::<Vec<_>>();
             let loader_version_options = self.available_loader_versions.clone();
-            let minecraft_version_label = self.selected_draft_minecraft_version().map(|version| {
-                if version == "latest" { self.versions.first().cloned().unwrap_or(version) } else { version }
-            }).unwrap_or_else(|| "latest".into());
-            let recommended = recommended_mods::lookup(&self.draft_loader, &minecraft_version_label);
+            let minecraft_version_label = self
+                .selected_draft_minecraft_version()
+                .map(|version| {
+                    if version == "latest" {
+                        self.versions.first().cloned().unwrap_or(version)
+                    } else {
+                        version
+                    }
+                })
+                .unwrap_or_else(|| "latest".into());
+            let recommended =
+                recommended_mods::lookup(&self.draft_loader, &minecraft_version_label);
             let no_recommendations = recommended.is_none();
-            let optional_available = recommended.as_ref().is_some_and(|list| !list.optional.is_empty());
-            let resolved_names = self.recommended_names.as_ref().filter(|(loader, version, _, _)| {
-                loader == &self.draft_loader && version == &minecraft_version_label
-            });
-            let essential_names = resolved_names.map(|(_, _, essential, _)| essential.as_slice()).unwrap_or(&[]);
-            let optional_names = resolved_names.map(|(_, _, _, optional)| optional.as_slice()).unwrap_or(&[]);
+            let optional_available = recommended
+                .as_ref()
+                .is_some_and(|list| !list.optional.is_empty());
+            let resolved_names =
+                self.recommended_names
+                    .as_ref()
+                    .filter(|(loader, version, _, _)| {
+                        loader == &self.draft_loader && version == &minecraft_version_label
+                    });
+            let essential_names = resolved_names
+                .map(|(_, _, essential, _)| essential.as_slice())
+                .unwrap_or(&[]);
+            let optional_names = resolved_names
+                .map(|(_, _, _, optional)| optional.as_slice())
+                .unwrap_or(&[]);
             let essential_panel: Element<'_, Message> = if essential_names.is_empty() {
-                let message = if recommended.as_ref().is_some_and(|list| !list.essential.is_empty()) {
+                let message = if recommended
+                    .as_ref()
+                    .is_some_and(|list| !list.essential.is_empty())
+                {
                     "Loading mod names…"
                 } else {
                     "No essential mods listed."
                 };
-                container(text(message).size(12)).width(230).padding(10).style(styles::popup).into()
+                container(text(message).size(12))
+                    .width(230)
+                    .padding(10)
+                    .style(styles::popup)
+                    .into()
             } else {
                 let items = essential_names.iter().fold(column![], |items, name| {
                     items.push(text(format!("• {name}")).size(12))
                 });
-                container(items.spacing(4)).width(230).padding(10).style(styles::popup).into()
+                container(items.spacing(4))
+                    .width(230)
+                    .padding(10)
+                    .style(styles::popup)
+                    .into()
             };
             let optional_panel: Element<'_, Message> = if optional_names.is_empty() {
-                let message = if optional_available { "Loading mod names…" } else { "No optional mods listed." };
-                container(text(message).size(12)).width(230).padding(10).style(styles::popup).into()
+                let message = if optional_available {
+                    "Loading mod names…"
+                } else {
+                    "No optional mods listed."
+                };
+                container(text(message).size(12))
+                    .width(230)
+                    .padding(10)
+                    .style(styles::popup)
+                    .into()
             } else {
                 let items = optional_names.iter().fold(column![], |items, name| {
                     items.push(text(format!("• {name}")).size(12))
                 });
-                container(items.spacing(4)).width(230).padding(10).style(styles::popup).into()
+                container(items.spacing(4))
+                    .width(230)
+                    .padding(10)
+                    .style(styles::popup)
+                    .into()
             };
             let valid = !self.draft_instance_name.trim().is_empty()
                 && self.draft_instance_version.is_some()
@@ -7228,7 +8228,10 @@ impl App {
             } else if let Some(error) = &self.loader_versions_error {
                 text(localize(error)).width(Fill).into()
             } else if self.available_loader_versions.is_empty() {
-                text(langf("error.loader.no_versions", &[("version", &minecraft_version_label)]))
+                text(langf(
+                    "error.loader.no_versions",
+                    &[("version", &minecraft_version_label)],
+                ))
                 .width(Fill)
                 .into()
             } else {
@@ -7343,7 +8346,9 @@ impl App {
                 let valid = valid_instance_name(self.rename_draft.trim());
                 let dialog = container(
                     column![
-                        text(lang("instance.action.change_name")).size(22).font(semibold()),
+                        text(lang("instance.action.change_name"))
+                            .size(22)
+                            .font(semibold()),
                         text_input(&lang("instance.field.name"), &self.rename_draft)
                             .on_input(Message::RenameInstanceDraftChanged)
                             .padding(9)
@@ -7383,88 +8388,100 @@ impl App {
             } else {
                 container(text(lang("ui.placeholder.empty"))).into()
             };
-        let delete_overlay: Element<'_, Message> = if let Some((instance_name, p)) =
-            self.delete_presence.visible(now)
-        {
-            let dialog = container(
-                column![
-                    text(lang("instance.dialog.delete_title")).size(22).font(semibold()),
-                    text(langf("instance.dialog.delete_confirm", &[("instance", &instance_name)]))
-                    .size(14),
-                    row![
-                        iced::widget::Space::new().width(Fill),
-                        button(text(lang("ui.action.cancel")))
-                            .on_press(Message::CancelDeleteInstance)
-                            .style(styles::faded_button(styles::secondary_button, p)),
-                        button(text(lang("instance.action.delete")))
-                            .on_press(Message::ConfirmDeleteInstance)
-                            .style(styles::faded_button(styles::instance_menu_delete, p)),
-                    ]
-                    .spacing(10),
-                ]
-                .spacing(16)
-                .width(Fill),
-            )
-            .width(460)
-            .padding(22)
-            .style(styles::faded_container(styles::popup, p));
-            opaque(
-                container(dialog)
-                    .width(Fill)
-                    .height(Fill)
-                    .padding(Padding::new(0.0).top(48.0 * (1.0 - p)))
-                    .align_x(Center)
-                    .align_y(Center)
-                    .style(styles::backdrop(p)),
-            )
-        } else {
-            container(text(lang("ui.placeholder.empty"))).into()
-        };
-        let export_overlay: Element<'_, Message> = if let Some((instance_name, p)) =
-            self.export_presence.visible(now)
-        {
-            let dialog = container(
-                column![
-                    text(lang("instance.dialog.export_title")).size(22).font(semibold()),
-                    text(langf("instance.dialog.export_hint", &[("instance", &instance_name)]))
+        let delete_overlay: Element<'_, Message> =
+            if let Some((instance_name, p)) = self.delete_presence.visible(now) {
+                let dialog = container(
+                    column![
+                        text(lang("instance.dialog.delete_title"))
+                            .size(22)
+                            .font(semibold()),
+                        text(langf(
+                            "instance.dialog.delete_confirm",
+                            &[("instance", &instance_name)]
+                        ))
                         .size(14),
-                    row![
-                        button(text(lang("export.format.mrpack")).font(quicksand()))
-                            .width(Fill)
-                            .on_press(Message::ChooseExportFormat(modpack_import::ExportFormat::Mrpack))
-                            .style(styles::faded_button(styles::primary_button, p)),
-                        button(text(lang("export.format.curseforge")).font(quicksand()))
-                            .width(Fill)
-                            .on_press(Message::ChooseExportFormat(modpack_import::ExportFormat::CurseForge))
-                            .style(styles::faded_button(styles::secondary_button, p)),
+                        row![
+                            iced::widget::Space::new().width(Fill),
+                            button(text(lang("ui.action.cancel")))
+                                .on_press(Message::CancelDeleteInstance)
+                                .style(styles::faded_button(styles::secondary_button, p)),
+                            button(text(lang("instance.action.delete")))
+                                .on_press(Message::ConfirmDeleteInstance)
+                                .style(styles::faded_button(styles::instance_menu_delete, p)),
+                        ]
+                        .spacing(10),
                     ]
-                    .spacing(10),
-                    row![
-                        iced::widget::Space::new().width(Fill),
-                        button(text(lang("ui.action.cancel")))
-                            .on_press(Message::CancelExportInstance)
-                            .style(styles::faded_button(styles::secondary_button, p)),
+                    .spacing(16)
+                    .width(Fill),
+                )
+                .width(460)
+                .padding(22)
+                .style(styles::faded_container(styles::popup, p));
+                opaque(
+                    container(dialog)
+                        .width(Fill)
+                        .height(Fill)
+                        .padding(Padding::new(0.0).top(48.0 * (1.0 - p)))
+                        .align_x(Center)
+                        .align_y(Center)
+                        .style(styles::backdrop(p)),
+                )
+            } else {
+                container(text(lang("ui.placeholder.empty"))).into()
+            };
+        let export_overlay: Element<'_, Message> =
+            if let Some((instance_name, p)) = self.export_presence.visible(now) {
+                let dialog = container(
+                    column![
+                        text(lang("instance.dialog.export_title"))
+                            .size(22)
+                            .font(semibold()),
+                        text(langf(
+                            "instance.dialog.export_hint",
+                            &[("instance", &instance_name)]
+                        ))
+                        .size(14),
+                        row![
+                            button(text(lang("export.format.mrpack")).font(quicksand()))
+                                .width(Fill)
+                                .on_press(Message::ChooseExportFormat(
+                                    modpack_import::ExportFormat::Mrpack
+                                ))
+                                .style(styles::faded_button(styles::primary_button, p)),
+                            button(text(lang("export.format.curseforge")).font(quicksand()))
+                                .width(Fill)
+                                .on_press(Message::ChooseExportFormat(
+                                    modpack_import::ExportFormat::CurseForge
+                                ))
+                                .style(styles::faded_button(styles::secondary_button, p)),
+                        ]
+                        .spacing(10),
+                        row![
+                            iced::widget::Space::new().width(Fill),
+                            button(text(lang("ui.action.cancel")))
+                                .on_press(Message::CancelExportInstance)
+                                .style(styles::faded_button(styles::secondary_button, p)),
+                        ]
+                        .spacing(10),
                     ]
-                    .spacing(10),
-                ]
-                .spacing(16)
-                .width(Fill),
-            )
-            .width(460)
-            .padding(22)
-            .style(styles::faded_container(styles::popup, p));
-            opaque(
-                container(dialog)
-                    .width(Fill)
-                    .height(Fill)
-                    .padding(Padding::new(0.0).top(48.0 * (1.0 - p)))
-                    .align_x(Center)
-                    .align_y(Center)
-                    .style(styles::backdrop(p)),
-            )
-        } else {
-            container(text(lang("ui.placeholder.empty"))).into()
-        };
+                    .spacing(16)
+                    .width(Fill),
+                )
+                .width(460)
+                .padding(22)
+                .style(styles::faded_container(styles::popup, p));
+                opaque(
+                    container(dialog)
+                        .width(Fill)
+                        .height(Fill)
+                        .padding(Padding::new(0.0).top(48.0 * (1.0 - p)))
+                        .align_x(Center)
+                        .align_y(Center)
+                        .style(styles::backdrop(p)),
+                )
+            } else {
+                container(text(lang("ui.placeholder.empty"))).into()
+            };
         let disclaimer_overlay: Element<'_, Message> = container(
             text(lang("app.disclaimer.unofficial"))
                 .font(iced::Font::MONOSPACE)
@@ -7502,7 +8519,6 @@ impl App {
     }
 }
 
-
 fn minecraft_exit_events() -> impl iced::futures::Stream<Item = Message> {
     iced::stream::channel(1, async |mut output| {
         use iced::futures::SinkExt;
@@ -7513,16 +8529,6 @@ fn minecraft_exit_events() -> impl iced::futures::Stream<Item = Message> {
             {
                 return;
             }
-        }
-    })
-}
-
-fn animation_ticks() -> impl iced::futures::Stream<Item = Message> {
-    iced::stream::channel(1, async |mut output| {
-        use iced::futures::SinkExt;
-        loop {
-            futures_timer::Delay::new(Duration::from_millis(16)).await;
-            let _ = output.send(Message::Tick(Instant::now())).await;
         }
     })
 }
@@ -7570,10 +8576,6 @@ fn tray_events() -> impl iced::futures::Stream<Item = Message> {
 }
 
 impl App {
-    fn can_add_offline_account(&self) -> bool {
-        cfg!(debug_assertions) || self.accounts.iter().any(|a| a.kind == "Microsoft")
-    }
-
     fn rebuild_big_skin_preview(&mut self) {
         self.skin_preview_big = appearance::render_skin_3d(
             &self.active_skin_texture,
@@ -7666,9 +8668,7 @@ impl App {
         self.appearance_status = lang("skin.status.uploading");
         Task::perform(
             appearance::upload_skin_to_mojang(token, bytes, variant),
-            move |res| {
-                Message::SkinUploaded(res.map(|()| (skin, lang("skin.status.uploaded"))))
-            },
+            move |res| Message::SkinUploaded(res.map(|()| (skin, lang("skin.status.uploaded")))),
         )
     }
 
@@ -7709,14 +8709,13 @@ impl App {
             return Task::none();
         };
         let uuid = account.uuid.clone();
-        let profile_task = Task::perform(
-            appearance::fetch_profile_skin(token.clone()),
-            move |res| Message::ProfileSkinLoaded(index, res),
-        );
-        let name_task = Task::perform(
-            appearance::fetch_name_change_status(token),
-            move |res| Message::NameChangeStatusLoaded(index, res),
-        );
+        let profile_task =
+            Task::perform(appearance::fetch_profile_skin(token.clone()), move |res| {
+                Message::ProfileSkinLoaded(index, res)
+            });
+        let name_task = Task::perform(appearance::fetch_name_change_status(token), move |res| {
+            Message::NameChangeStatusLoaded(index, res)
+        });
         let laby_task = uuid
             .as_deref()
             .map(|u| self.maybe_fetch_laby_history(u))
@@ -7765,8 +8764,9 @@ impl App {
             "Forest" => iced::color!(0x5eaa78),
             "Rose" => iced::color!(0xd45f83),
             "Sunset" => iced::color!(0xe07b55),
-            "Amethyst" => iced::color!(0x8b70d6),
-            _ => iced::color!(0x9c68b3),
+            "Katto" => iced::color!(0x8b70d6),
+            "Amethyst" => iced::color!(0x9c68b3),
+            _ => iced::color!(0x8b70d6),
         }
     }
 
@@ -7789,17 +8789,17 @@ impl App {
             row![
                 container(icon).width(48).align_x(Center),
                 container(
-                text(lang(match label {
-                    "Play" => "play",
-                    "Appearance" => "appearance",
-                    "Discover" => "discover",
-                    "Configuration" => "configuration",
-                    _ => "play",
-                }))
-                        .width(Fill)
-                        .align_x(Right)
-                        .wrapping(Wrapping::None)
-                        .style(faded(label_alpha)),
+                    text(lang(match label {
+                        "Play" => "nav.tab.play",
+                        "Appearance" => "nav.tab.appearance",
+                        "Discover" => "nav.tab.discover",
+                        "Configuration" => "nav.tab.configuration",
+                        _ => "nav.tab.play",
+                    }))
+                    .width(Fill)
+                    .align_x(Right)
+                    .wrapping(Wrapping::None)
+                    .style(faded(label_alpha)),
                 )
                 .width(Fill)
                 .padding(Padding::new(0.0).right(7.5)),
@@ -7820,7 +8820,6 @@ impl App {
 }
 
 const CONSOLE_LINE_HEIGHT: f32 = 18.0;
-const CONSOLE_OVERSCAN_LINES: usize = 4;
 
 struct ConsoleLine {
     text: String,
@@ -7829,9 +8828,16 @@ struct ConsoleLine {
 
 fn console_line_color(line: &str) -> Color {
     let lower = line.to_ascii_lowercase();
-    if ["error", "failed", "failure", "exception", "fatal", "mismatch"]
-        .iter()
-        .any(|marker| lower.contains(marker))
+    if [
+        "error",
+        "failed",
+        "failure",
+        "exception",
+        "fatal",
+        "mismatch",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
         || lower.contains("known indicators")
     {
         Color::from_rgb8(255, 107, 107)
@@ -7840,9 +8846,15 @@ fn console_line_color(line: &str) -> Color {
         .any(|marker| lower.contains(marker))
     {
         Color::from_rgb8(255, 205, 86)
-    } else if ["success", "downloaded", "installed", "imported", "no known malicious filenames"]
-        .iter()
-        .any(|marker| lower.contains(marker))
+    } else if [
+        "success",
+        "downloaded",
+        "installed",
+        "imported",
+        "no known malicious filenames",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
     {
         Color::from_rgb8(126, 220, 143)
     } else if ["info", "starting", "launching", "preparing", "analysis:"]
@@ -7930,8 +8942,7 @@ impl ConsoleApp {
                     let modified = metadata.modified().ok();
                     if modified != self.modified {
                         if let Ok(contents) = std::fs::read_to_string(&self.log_path) {
-                            let old_content_height =
-                                self.lines.len() as f32 * CONSOLE_LINE_HEIGHT;
+                            let old_content_height = self.lines.len() as f32 * CONSOLE_LINE_HEIGHT;
                             let was_at_bottom = self.scroll_y + self.viewport_height
                                 >= old_content_height - CONSOLE_LINE_HEIGHT;
                             self.contents = contents;
@@ -8007,9 +9018,12 @@ impl ConsoleApp {
                 container(
                     mouse_area(
                         row![
-                            text(langf("console.title.window", &[("instance", &self.instance)]))
-                                .size(14)
-                                .font(semibold()),
+                            text(langf(
+                                "console.title.window",
+                                &[("instance", &self.instance)]
+                            ))
+                            .size(14)
+                            .font(semibold()),
                             iced::widget::Space::new().width(Fill),
                         ]
                         .align_y(Center)
@@ -8036,12 +9050,8 @@ impl ConsoleApp {
         .height(TITLEBAR_HEIGHT)
         .padding([0, 16])
         .style(styles::console_titlebar(0.0));
-        let first = ((self.scroll_y / CONSOLE_LINE_HEIGHT).floor() as usize)
-            .saturating_sub(CONSOLE_OVERSCAN_LINES);
-        let visible_count = (self.viewport_height / CONSOLE_LINE_HEIGHT).ceil() as usize
-            + CONSOLE_OVERSCAN_LINES * 2;
-        let end = (first + visible_count).min(self.lines.len());
-        let visible_lines: Vec<Element<'_, ConsoleMessage>> = self.lines[first.min(end)..end]
+        let visible_lines: Vec<Element<'_, ConsoleMessage>> = self
+            .lines
             .iter()
             .map(|line| {
                 text(&line.text)
@@ -8054,14 +9064,7 @@ impl ConsoleApp {
                     .into()
             })
             .collect::<Vec<_>>();
-        let log_content = column![
-            Space::new().height(Length::Fixed(first as f32 * CONSOLE_LINE_HEIGHT)),
-            column(visible_lines).spacing(0),
-            Space::new().height(Length::Fixed(
-                (self.lines.len().saturating_sub(end)) as f32 * CONSOLE_LINE_HEIGHT
-            )),
-        ]
-        .spacing(0);
+        let log_content = column(visible_lines).spacing(0);
         let toolbar = container(
             row![
                 button(text(lang("console.action.open_logs")))
@@ -8084,6 +9087,7 @@ impl ConsoleApp {
         });
         let body = container(
             scrollable(log_content)
+                .direction(thin_vertical_scrollbar())
                 .anchor_bottom()
                 .height(Fill)
                 .style(styles::scrollable_style)
@@ -8207,9 +9211,8 @@ fn run_console(log_path: PathBuf, instance: String) -> iced::Result {
                 close_icon: svg::Handle::from_memory(CLOSE_ICON),
             };
             app.reflow_lines();
-            app.scroll_y = (app.lines.len() as f32 * CONSOLE_LINE_HEIGHT
-                - app.viewport_height)
-                .max(0.0);
+            app.scroll_y =
+                (app.lines.len() as f32 * CONSOLE_LINE_HEIGHT - app.viewport_height).max(0.0);
             app
         },
         ConsoleApp::update,
@@ -8239,8 +9242,7 @@ fn run_console(log_path: PathBuf, instance: String) -> iced::Result {
     .run()
 }
 
-static CONSOLE_CHILD: std::sync::Mutex<Option<std::process::Child>> =
-    std::sync::Mutex::new(None);
+static CONSOLE_CHILD: std::sync::Mutex<Option<std::process::Child>> = std::sync::Mutex::new(None);
 
 fn stop_console() {
     if let Ok(mut guard) = CONSOLE_CHILD.lock() {
@@ -8283,11 +9285,6 @@ fn start_console() {
 fn hide_process_console() {
     use windows_sys::Win32::System::Console::{AllocConsole, GetConsoleWindow};
     use windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow;
-
-
-
-
-
 
     unsafe {
         if GetConsoleWindow().is_null() && AllocConsole() != 0 {
@@ -8351,13 +9348,16 @@ mod tests {
         assert_eq!(parsed.id, ReleaseId::Version(26, 15, 1));
         assert_eq!(parsed.file_name, "Catstrolith-26.15.1.exe");
         assert_eq!(
-            parse_release_file_name("Catstrolith-23.12.2026.exe").unwrap().id,
+            parse_release_file_name("Catstrolith-23.12.2026.exe")
+                .unwrap()
+                .id,
             ReleaseId::Date(chrono::NaiveDate::from_ymd_opt(2026, 12, 23).unwrap())
         );
         assert!(parse_release_file_name("Catstrolith-Installer.exe").is_none());
         assert!(parse_release_file_name("Catstrolith.exe").is_none());
         assert!(parse_release_file_name("Catstrolith-26.15.exe").is_none());
-        let listing = "<a href=\"Catstrolith-26.15.0.exe\">x</a> <a href=\"Catstrolith-26.15.1.exe\">y</a>";
+        let listing =
+            "<a href=\"Catstrolith-26.15.0.exe\">x</a> <a href=\"Catstrolith-26.15.1.exe\">y</a>";
         let newest = releases_in_listing(listing)
             .into_iter()
             .max_by_key(|release| release.id.clone())
@@ -8398,16 +9398,20 @@ mod tests {
 
         let loaded = load_accounts_from(&encrypted, &legacy).unwrap();
         assert_eq!(loaded.len(), 1);
-        assert_eq!(loaded[0].token.as_deref(), Some("super-secret-access-token"));
+        assert_eq!(
+            loaded[0].token.as_deref(),
+            Some("super-secret-access-token")
+        );
         assert!(!legacy.exists());
-        assert!(!std::fs::read(&encrypted)
-            .unwrap()
-            .windows(10)
-            .any(|w| w == b"super-secr"));
+        assert!(
+            !std::fs::read(&encrypted)
+                .unwrap()
+                .windows(10)
+                .any(|w| w == b"super-secr")
+        );
         let debug = format!("{:?}", loaded[0]);
         assert!(!debug.contains("super-secret"));
         assert!(debug.contains("<redacted>"));
-
 
         std::fs::write(&legacy, b"[]").unwrap();
         let loaded_again = load_accounts_from(&encrypted, &legacy).unwrap();

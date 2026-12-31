@@ -48,11 +48,9 @@ fn accent_button(accent: Color, status: button::Status, radius: f32) -> button::
     style
 }
 
-
 fn glass_tint() -> Color {
     Color::from_rgba8(17, 19, 24, 0.45)
 }
-
 
 pub fn sidebar(_theme: &Theme, status: button::Status) -> button::Style {
     let background = match status {
@@ -71,7 +69,6 @@ pub fn sidebar(_theme: &Theme, status: button::Status) -> button::Style {
     }
 }
 
-
 pub fn glass_titlebar(radius: f32) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(Background::Color(glass_tint())),
@@ -89,7 +86,6 @@ pub fn glass_titlebar(radius: f32) -> impl Fn(&Theme) -> container::Style {
         ..container::Style::default()
     }
 }
-
 
 pub fn console_titlebar(radius: f32) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
@@ -121,7 +117,6 @@ pub fn console_button(_theme: &Theme, _status: button::Status) -> button::Style 
     }
 }
 
-
 pub fn glass_sidebar(radius: f32) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(Background::Color(glass_tint())),
@@ -140,7 +135,6 @@ pub fn glass_sidebar(radius: f32) -> impl Fn(&Theme) -> container::Style {
     }
 }
 
-
 pub fn window_outline(radius: f32) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: None,
@@ -152,7 +146,6 @@ pub fn window_outline(radius: f32) -> impl Fn(&Theme) -> container::Style {
         ..container::Style::default()
     }
 }
-
 
 pub fn popup(_theme: &Theme) -> container::Style {
     container::Style {
@@ -200,6 +193,19 @@ pub fn secondary_button(theme: &Theme, status: button::Status) -> button::Style 
     style
 }
 
+pub fn text_tab(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, _| button::Style {
+        background: None,
+        text_color: if active {
+            Color::WHITE
+        } else {
+            Color::from_rgba8(111, 111, 111, 1.0)
+        },
+        border: Border::default(),
+        ..button::Style::default()
+    }
+}
+
 pub fn close_button(_theme: &Theme, status: button::Status) -> button::Style {
     let background = match status {
         button::Status::Hovered => Some(Background::Color(Color::from_rgba8(232, 17, 35, 0.90))),
@@ -233,7 +239,7 @@ pub fn quick_play_tile(hover: f32) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(Background::Color(white(0.045 + 0.045 * hover))),
         border: Border {
-            radius: 6.0.into(),
+            radius: 15.0.into(),
             ..Border::default()
         },
         ..container::Style::default()
@@ -269,7 +275,6 @@ pub fn instance_menu_delete(_theme: &Theme, status: button::Status) -> button::S
     }
 }
 
-
 pub fn faded_button(
     base: fn(&Theme, button::Status) -> button::Style,
     alpha: f32,
@@ -282,7 +287,6 @@ pub fn faded_button(
         style
     }
 }
-
 
 pub fn faded_container(
     base: fn(&Theme) -> container::Style,
@@ -297,14 +301,12 @@ pub fn faded_container(
     }
 }
 
-
 pub fn backdrop(alpha: f32) -> impl Fn(&Theme) -> container::Style {
     move |_| container::Style {
         background: Some(Background::Color(Color::from_rgba8(0, 0, 0, 0.58 * alpha))),
         ..container::Style::default()
     }
 }
-
 
 pub fn library_card_animated(alpha: f32, hover: f32) -> impl Fn(&Theme) -> container::Style {
     move |theme| {
@@ -316,7 +318,6 @@ pub fn library_card_animated(alpha: f32, hover: f32) -> impl Fn(&Theme) -> conta
         style
     }
 }
-
 
 pub fn nav_item(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |theme, status| {

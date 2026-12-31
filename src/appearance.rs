@@ -168,7 +168,6 @@ pub fn account_key(account: &crate::Account) -> String {
         .unwrap_or_else(|| account.name.to_lowercase())
 }
 
-
 pub fn name_change_days_remaining(last_changed_iso: &str) -> Option<i64> {
     let parsed = DateTime::parse_from_rfc3339(last_changed_iso).ok()?;
     let unlock_at = parsed.with_timezone(&Utc) + Duration::days(30);
@@ -219,7 +218,10 @@ pub fn save_skin_bytes(
         .to_rgba8();
     let (w, h) = decoded.dimensions();
     if !((w == 64 && h == 64) || (w == 64 && h == 32)) {
-        return Err(crate::langf("error.skin.dimensions_invalid", &[("width", &w.to_string()), ("height", &h.to_string())]));
+        return Err(crate::langf(
+            "error.skin.dimensions_invalid",
+            &[("width", &w.to_string()), ("height", &h.to_string())],
+        ));
     }
 
     let variant = variant_hint
@@ -267,10 +269,6 @@ pub fn pick_skin_file() -> Option<PathBuf> {
         .pick_file()
 }
 
-
-
-
-
 pub async fn fetch_profile_skin(token: String) -> Result<ProfileSkinInfo, String> {
     let client = reqwest::Client::new();
     let response = client
@@ -280,7 +278,10 @@ pub async fn fetch_profile_skin(token: String) -> Result<ProfileSkinInfo, String
         .await
         .map_err(|e| e.to_string())?;
     if !response.status().is_success() {
-        return Err(crate::langf("error.account.profile_load_failed", &[("status", &response.status().to_string())]));
+        return Err(crate::langf(
+            "error.account.profile_load_failed",
+            &[("status", &response.status().to_string())],
+        ));
     }
     let body: serde_json::Value = response.json().await.map_err(|e| e.to_string())?;
     let current_name = body["name"].as_str().unwrap_or("").to_string();
@@ -306,9 +307,7 @@ pub async fn fetch_profile_skin(token: String) -> Result<ProfileSkinInfo, String
 
     let png_bytes = if let Some(ref url) = skin_url {
         match client.get(url).send().await {
-            Ok(resp) if resp.status().is_success() => {
-                resp.bytes().await.ok().map(|b| b.to_vec())
-            }
+            Ok(resp) if resp.status().is_success() => resp.bytes().await.ok().map(|b| b.to_vec()),
             _ => None,
         }
     } else {
@@ -332,7 +331,10 @@ pub async fn fetch_name_change_status(token: String) -> Result<NameChangeStatus,
         .await
         .map_err(|e| e.to_string())?;
     if !response.status().is_success() {
-        return Err(crate::langf("error.username.status_check_failed", &[("status", &response.status().to_string())]));
+        return Err(crate::langf(
+            "error.username.status_check_failed",
+            &[("status", &response.status().to_string())],
+        ));
     }
     let body: serde_json::Value = response.json().await.map_err(|e| e.to_string())?;
     Ok(NameChangeStatus {
@@ -384,7 +386,10 @@ pub async fn upload_skin_to_mojang(
     if !response.status().is_success() {
         let status = response.status();
         let detail = response.text().await.unwrap_or_default();
-        return Err(crate::langf("error.skin.upload_failed", &[("status", &status.to_string()), ("detail", &detail)]));
+        return Err(crate::langf(
+            "error.skin.upload_failed",
+            &[("status", &status.to_string()), ("detail", &detail)],
+        ));
     }
     Ok(())
 }
@@ -409,13 +414,12 @@ pub async fn change_minecraft_name(token: String, new_name: String) -> Result<()
         400 => Err(crate::lang("error.username.invalid")),
         403 => Err(crate::lang("error.username.unavailable")),
         429 => Err(crate::lang("error.account.rate_limited")),
-        code => Err(crate::langf("error.username.change_failed", &[("status", &code.to_string())])),
+        code => Err(crate::langf(
+            "error.username.change_failed",
+            &[("status", &code.to_string())],
+        )),
     }
 }
-
-
-
-
 
 #[derive(Clone)]
 pub struct SkinTexture {
@@ -441,7 +445,6 @@ impl SkinTexture {
             is_slim,
         })
     }
-
 
     pub fn default_steve() -> Self {
         let width = 64;
@@ -470,7 +473,6 @@ impl SkinTexture {
         let eye_blue = [74, 65, 165, 255];
         let mouth = [125, 76, 56, 255];
 
-
         fill_rect(8, 0, 8, 8, hair);
         fill_rect(16, 0, 8, 8, skin_dark);
         fill_rect(0, 8, 8, 8, skin);
@@ -489,7 +491,6 @@ impl SkinTexture {
         fill_rect(16, 8, 8, 2, hair);
         fill_rect(24, 8, 8, 8, hair);
 
-
         fill_rect(20, 16, 8, 4, shirt_dark);
         fill_rect(28, 16, 8, 4, shirt_dark);
         fill_rect(16, 20, 4, 12, shirt_dark);
@@ -497,7 +498,6 @@ impl SkinTexture {
         fill_rect(22, 20, 4, 2, skin);
         fill_rect(28, 20, 4, 12, shirt_dark);
         fill_rect(32, 20, 8, 12, shirt);
-
 
         for &(ox, oy) in &[(40, 16), (32, 48)] {
             fill_rect(ox + 4, oy, 4, 4, shirt_dark);
@@ -511,7 +511,6 @@ impl SkinTexture {
             fill_rect(ox + 8, oy + 8, 4, 8, skin_dark);
             fill_rect(ox + 12, oy + 8, 4, 8, skin);
         }
-
 
         for &(ox, oy) in &[(0, 16), (16, 48)] {
             fill_rect(ox + 4, oy, 4, 4, pants_dark);
@@ -555,7 +554,6 @@ impl Vec3 {
     }
 
     fn rotate(self, yaw: f32, pitch: f32) -> Self {
-
         let (sy, cy) = yaw.sin_cos();
         let x1 = self.x * cy + self.z * sy;
         let z1 = -self.x * sy + self.z * cy;
@@ -624,7 +622,6 @@ impl UvRect {
     }
 }
 
-
 pub fn render_skin_3d(
     skin: &SkinTexture,
     out_w: u32,
@@ -635,12 +632,10 @@ pub fn render_skin_3d(
     let mut color_buf = vec![0u8; (out_w * out_h * 4) as usize];
     let mut z_buf = vec![f32::NEG_INFINITY; (out_w * out_h) as usize];
 
-
     let scale = (out_h as f32 * 0.82) / 33.5;
     let cam_dist = 64.0;
     let cx = out_w as f32 * 0.5;
     let cy = out_h as f32 * 0.485;
-
 
     let shadow_cx = cx;
     let shadow_cy = out_h as f32 * 0.92;
@@ -685,8 +680,12 @@ pub fn render_skin_3d(
             let p = cam_dist / (cam_dist - v.z).max(8.0);
             (cx + v.x * scale * p, cy - v.y * scale * p, v.z)
         };
-        let p = [project(rv[0]), project(rv[1]), project(rv[2]), project(rv[3])];
-
+        let p = [
+            project(rv[0]),
+            project(rv[1]),
+            project(rv[2]),
+            project(rv[3]),
+        ];
 
         let uvs = [(0.0f32, 0.0f32), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
         for &(i0, i1, i2) in &[(0usize, 1usize, 2usize), (0, 2, 3)] {
@@ -753,7 +752,6 @@ pub fn render_skin_3d(
         }
     };
 
-
     let mut draw_box = |ox: f32,
                         oy: f32,
                         oz: f32,
@@ -790,7 +788,6 @@ pub fn render_skin_3d(
         let left_uv = mk(uv_x + td + tw, uv_y + td, td, th);
         let top_uv = mk(uv_x + td, uv_y, tw, td);
         let bottom_uv = mk(uv_x + td + tw, uv_y, tw, td);
-
 
         draw_quad(
             [
@@ -863,42 +860,91 @@ pub fn render_skin_3d(
     let arm_offset = 4.0 + arm_w * 0.5;
     let legacy = skin.is_legacy();
 
+    draw_box(
+        0.0, 12.0, 0.0, 8.0, 8.0, 8.0, 0.0, 0.0, 0.0, 8.0, 8.0, 8.0, false, false,
+    );
 
+    draw_box(
+        0.0, 2.0, 0.0, 8.0, 12.0, 4.0, 0.0, 16.0, 16.0, 8.0, 12.0, 4.0, false, false,
+    );
 
-    draw_box(0.0, 12.0, 0.0, 8.0, 8.0, 8.0, 0.0, 0.0, 0.0, 8.0, 8.0, 8.0, false, false);
-
-    draw_box(0.0, 2.0, 0.0, 8.0, 12.0, 4.0, 0.0, 16.0, 16.0, 8.0, 12.0, 4.0, false, false);
-
-    draw_box(-arm_offset, 2.0, 0.0, arm_w, 12.0, 4.0, 0.0, 40.0, 16.0, arm_w, 12.0, 4.0, false, false);
+    draw_box(
+        -arm_offset,
+        2.0,
+        0.0,
+        arm_w,
+        12.0,
+        4.0,
+        0.0,
+        40.0,
+        16.0,
+        arm_w,
+        12.0,
+        4.0,
+        false,
+        false,
+    );
 
     if legacy {
-        draw_box(arm_offset, 2.0, 0.0, arm_w, 12.0, 4.0, 0.0, 40.0, 16.0, arm_w, 12.0, 4.0, true, false);
+        draw_box(
+            arm_offset, 2.0, 0.0, arm_w, 12.0, 4.0, 0.0, 40.0, 16.0, arm_w, 12.0, 4.0, true, false,
+        );
     } else {
-        draw_box(arm_offset, 2.0, 0.0, arm_w, 12.0, 4.0, 0.0, 32.0, 48.0, arm_w, 12.0, 4.0, false, false);
+        draw_box(
+            arm_offset, 2.0, 0.0, arm_w, 12.0, 4.0, 0.0, 32.0, 48.0, arm_w, 12.0, 4.0, false, false,
+        );
     }
 
-    draw_box(-2.0, -10.0, 0.0, 4.0, 12.0, 4.0, 0.0, 0.0, 16.0, 4.0, 12.0, 4.0, false, false);
+    draw_box(
+        -2.0, -10.0, 0.0, 4.0, 12.0, 4.0, 0.0, 0.0, 16.0, 4.0, 12.0, 4.0, false, false,
+    );
 
     if legacy {
-        draw_box(2.0, -10.0, 0.0, 4.0, 12.0, 4.0, 0.0, 0.0, 16.0, 4.0, 12.0, 4.0, true, false);
+        draw_box(
+            2.0, -10.0, 0.0, 4.0, 12.0, 4.0, 0.0, 0.0, 16.0, 4.0, 12.0, 4.0, true, false,
+        );
     } else {
-        draw_box(2.0, -10.0, 0.0, 4.0, 12.0, 4.0, 0.0, 16.0, 48.0, 4.0, 12.0, 4.0, false, false);
+        draw_box(
+            2.0, -10.0, 0.0, 4.0, 12.0, 4.0, 0.0, 16.0, 48.0, 4.0, 12.0, 4.0, false, false,
+        );
     }
 
-
-
-    draw_box(0.0, 12.0, 0.0, 8.0, 8.0, 8.0, 0.45, 32.0, 0.0, 8.0, 8.0, 8.0, false, true);
+    draw_box(
+        0.0, 12.0, 0.0, 8.0, 8.0, 8.0, 0.45, 32.0, 0.0, 8.0, 8.0, 8.0, false, true,
+    );
     if !legacy {
+        draw_box(
+            0.0, 2.0, 0.0, 8.0, 12.0, 4.0, 0.25, 16.0, 32.0, 8.0, 12.0, 4.0, false, true,
+        );
 
-        draw_box(0.0, 2.0, 0.0, 8.0, 12.0, 4.0, 0.25, 16.0, 32.0, 8.0, 12.0, 4.0, false, true);
+        draw_box(
+            -arm_offset,
+            2.0,
+            0.0,
+            arm_w,
+            12.0,
+            4.0,
+            0.25,
+            40.0,
+            32.0,
+            arm_w,
+            12.0,
+            4.0,
+            false,
+            true,
+        );
 
-        draw_box(-arm_offset, 2.0, 0.0, arm_w, 12.0, 4.0, 0.25, 40.0, 32.0, arm_w, 12.0, 4.0, false, true);
+        draw_box(
+            arm_offset, 2.0, 0.0, arm_w, 12.0, 4.0, 0.25, 48.0, 48.0, arm_w, 12.0, 4.0, false, true,
+        );
 
-        draw_box(arm_offset, 2.0, 0.0, arm_w, 12.0, 4.0, 0.25, 48.0, 48.0, arm_w, 12.0, 4.0, false, true);
+        draw_box(
+            -2.0, -10.0, 0.0, 4.0, 12.0, 4.0, 0.25, 0.0, 32.0, 4.0, 12.0, 4.0, false, true,
+        );
 
-        draw_box(-2.0, -10.0, 0.0, 4.0, 12.0, 4.0, 0.25, 0.0, 32.0, 4.0, 12.0, 4.0, false, true);
-
-        draw_box(2.0, -10.0, 0.0, 4.0, 12.0, 4.0, 0.25, 0.0, 48.0, 4.0, 12.0, 4.0, false, true);
+        draw_box(
+            2.0, -10.0, 0.0, 4.0, 12.0, 4.0, 0.25, 0.0, 48.0, 4.0, 12.0, 4.0, false, true,
+        );
     }
 
     image::Handle::from_rgba(out_w, out_h, color_buf)
@@ -1094,11 +1140,7 @@ pub async fn fetch_laby_skin_texture(image_hash: String) -> Result<Vec<u8>, Stri
         ));
     }
 
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|e| e.to_string())?
-        .to_vec();
+    let bytes = response.bytes().await.map_err(|e| e.to_string())?.to_vec();
 
     if let Some(parent) = cache_path.parent() {
         let _ = std::fs::create_dir_all(parent);

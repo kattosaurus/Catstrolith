@@ -1,14 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -34,8 +23,6 @@ pub struct ImportReport {
     pub skipped: Vec<String>,
     pub warnings: Vec<String>,
 }
-
-
 
 const SKIP_ENTRIES: &[&str] = &[
     "instance.json",
@@ -79,10 +66,9 @@ pub fn import_from_folder(
 ) -> ImportReport {
     let mut report = ImportReport::default();
     if !root.is_dir() {
-        report.skipped.push(format!(
-            "{} is not a folder.",
-            root.display()
-        ));
+        report
+            .skipped
+            .push(format!("{} is not a folder.", root.display()));
         return report;
     }
 
@@ -117,17 +103,13 @@ pub fn import_from_folder(
                     imported: true,
                 });
             }
-            Err(error) => report.skipped.push(format!(
-                "{}: {error}",
-                item.name
-            )),
+            Err(error) => report.skipped.push(format!("{}: {error}", item.name)),
         }
     }
     report
 }
 
 fn scan(root: &Path, known_versions: &[String]) -> (String, Vec<Discovered>, Vec<String>) {
-
     if let Some(discovered) = parse_single_instance(root, root, known_versions) {
         let launcher = launcher_label(root);
         return (launcher, vec![discovered], Vec::new());
@@ -183,7 +165,6 @@ fn scan(root: &Path, known_versions: &[String]) -> (String, Vec<Discovered>, Vec
         }
     }
 
-
     if discovered.is_empty() && root.join("versions").is_dir() {
         match parse_official(root, known_versions) {
             Ok(Some(instance)) => {
@@ -229,11 +210,7 @@ fn launcher_label(dir: &Path) -> String {
     }
 }
 
-fn parse_single_instance(
-    dir: &Path,
-    root: &Path,
-    known_versions: &[String],
-) -> Option<Discovered> {
+fn parse_single_instance(dir: &Path, root: &Path, known_versions: &[String]) -> Option<Discovered> {
     let result = if dir.join("instance.json").is_file() {
         parse_atlauncher(dir, root, known_versions)
     } else if dir.join("instance.cfg").is_file() || dir.join("mmc-pack.json").is_file() {
@@ -283,7 +260,6 @@ pub(crate) fn normalize_version(raw: &str, known_versions: &[String]) -> Option<
         );
     }
 
-
     let mut end = 0;
     let mut dots = 0;
     for (index, ch) in raw.char_indices() {
@@ -328,9 +304,13 @@ fn clean_loader_version(raw: &str, loader_keyword: &str) -> String {
     let lower = raw.to_lowercase();
     let after = lower
         .rfind(loader_keyword)
-        .map(|index| raw[index + loader_keyword.len()..].trim_start_matches(|c| c == '-' || c == '_' || c == ' '))
+        .map(|index| {
+            raw[index + loader_keyword.len()..]
+                .trim_start_matches(|c| c == '-' || c == '_' || c == ' ')
+        })
         .unwrap_or("");
-    let candidate = after.split(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '+')
+    let candidate = after
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '+')
         .next()
         .unwrap_or("");
     if candidate.starts_with(|c: char| c.is_ascii_digit()) && candidate.contains('.') {
@@ -383,8 +363,6 @@ pub(crate) fn unique_name(preferred: &str, used: &HashSet<String>) -> String {
     sanitize_name(&format!("{base} {}", chrono::Local::now().timestamp()))
 }
 
-
-
 fn game_dirs(instance_dir: &Path) -> (PathBuf, Option<PathBuf>) {
     let nested = instance_dir.join(".minecraft");
     if nested.is_dir() {
@@ -394,7 +372,11 @@ fn game_dirs(instance_dir: &Path) -> (PathBuf, Option<PathBuf>) {
     }
 }
 
-fn find_icon(instance_dir: &Path, icons_root: Option<&Path>, icon_key: Option<&str>) -> Option<PathBuf> {
+fn find_icon(
+    instance_dir: &Path,
+    icons_root: Option<&Path>,
+    icon_key: Option<&str>,
+) -> Option<PathBuf> {
     let mut candidates = vec![
         instance_dir.join("instance.png"),
         instance_dir.join(".minecraft").join("instance.png"),
@@ -414,7 +396,11 @@ fn find_icon(instance_dir: &Path, icons_root: Option<&Path>, icon_key: Option<&s
     candidates.into_iter().find(|path| path.is_file())
 }
 
-fn parse_atlauncher(dir: &Path, _root: &Path, known_versions: &[String]) -> Result<Option<Discovered>, String> {
+fn parse_atlauncher(
+    dir: &Path,
+    _root: &Path,
+    known_versions: &[String],
+) -> Result<Option<Discovered>, String> {
     let json = read_json(&dir.join("instance.json"))?;
     let launcher = json.get("launcher").unwrap_or(&Value::Null);
     let name = launcher
@@ -422,8 +408,6 @@ fn parse_atlauncher(dir: &Path, _root: &Path, known_versions: &[String]) -> Resu
         .and_then(Value::as_str)
         .map(sanitize_name)
         .unwrap_or_else(|| sanitize_name(&dir_name(dir)));
-
-
 
     let version = json
         .get("id")
@@ -469,7 +453,11 @@ fn parse_atlauncher(dir: &Path, _root: &Path, known_versions: &[String]) -> Resu
     }))
 }
 
-fn parse_prism(dir: &Path, root: &Path, known_versions: &[String]) -> Result<Option<Discovered>, String> {
+fn parse_prism(
+    dir: &Path,
+    root: &Path,
+    known_versions: &[String],
+) -> Result<Option<Discovered>, String> {
     let cfg = std::fs::read_to_string(dir.join("instance.cfg")).unwrap_or_default();
     let cfg_values: std::collections::HashMap<&str, &str> = cfg
         .lines()
@@ -487,7 +475,10 @@ fn parse_prism(dir: &Path, root: &Path, known_versions: &[String]) -> Result<Opt
         if let Some(components) = pack.get("components").and_then(Value::as_array) {
             for component in components {
                 let uid = component.get("uid").and_then(Value::as_str).unwrap_or("");
-                let ver = component.get("version").and_then(Value::as_str).unwrap_or("");
+                let ver = component
+                    .get("version")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
                 match uid {
                     "net.minecraft" | "com.mojang" => {
                         if version.is_none() {
@@ -555,7 +546,11 @@ fn parse_prism(dir: &Path, root: &Path, known_versions: &[String]) -> Result<Opt
     }))
 }
 
-fn parse_modrinth(dir: &Path, _root: &Path, known_versions: &[String]) -> Result<Option<Discovered>, String> {
+fn parse_modrinth(
+    dir: &Path,
+    _root: &Path,
+    known_versions: &[String],
+) -> Result<Option<Discovered>, String> {
     if dir.join("profile.json").is_file() {
         return parse_modrinth_profile(dir, known_versions);
     }
@@ -610,7 +605,10 @@ fn parse_modrinth(dir: &Path, _root: &Path, known_versions: &[String]) -> Result
     }))
 }
 
-fn parse_modrinth_profile(dir: &Path, known_versions: &[String]) -> Result<Option<Discovered>, String> {
+fn parse_modrinth_profile(
+    dir: &Path,
+    known_versions: &[String],
+) -> Result<Option<Discovered>, String> {
     let json = read_json(&dir.join("profile.json"))?;
     let version = json
         .get("game_version")
@@ -666,7 +664,11 @@ fn parse_modrinth_profile(dir: &Path, known_versions: &[String]) -> Result<Optio
     }))
 }
 
-fn parse_curseforge(dir: &Path, _root: &Path, known_versions: &[String]) -> Result<Option<Discovered>, String> {
+fn parse_curseforge(
+    dir: &Path,
+    _root: &Path,
+    known_versions: &[String],
+) -> Result<Option<Discovered>, String> {
     let json = read_json(&dir.join("minecraftinstance.json"))?;
     let loader_info = json.get("baseModLoader").unwrap_or(&Value::Null);
     let version = json
@@ -677,7 +679,10 @@ fn parse_curseforge(dir: &Path, _root: &Path, known_versions: &[String]) -> Resu
     let Some(version) = version else {
         return Ok(None);
     };
-    let loader_name = loader_info.get("name").and_then(Value::as_str).unwrap_or("");
+    let loader_name = loader_info
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     let loader_ver = loader_info
         .get("forgeVersion")
         .or_else(|| loader_info.get("fabricVersion"))
@@ -707,7 +712,11 @@ fn parse_curseforge(dir: &Path, _root: &Path, known_versions: &[String]) -> Resu
     }))
 }
 
-fn parse_technic(dir: &Path, _root: &Path, known_versions: &[String]) -> Result<Option<Discovered>, String> {
+fn parse_technic(
+    dir: &Path,
+    _root: &Path,
+    known_versions: &[String],
+) -> Result<Option<Discovered>, String> {
     let json = read_json(&dir.join("modpack.json"))?;
     let version = json
         .get("gameVersion")
@@ -748,17 +757,28 @@ fn parse_official(root: &Path, known_versions: &[String]) -> Result<Option<Disco
     let mut best: Option<(String, String, String)> = None;
     if let Ok(entries) = std::fs::read_dir(root.join("versions")) {
         for entry in entries.flatten() {
-            let json_path = entry.path().join(format!("{}.json", entry.file_name().to_string_lossy()));
+            let json_path = entry
+                .path()
+                .join(format!("{}.json", entry.file_name().to_string_lossy()));
             if !json_path.is_file() {
                 continue;
             }
-            let Ok(json) = read_json(&json_path) else { continue };
-            let Some(id) = json.get("id").and_then(Value::as_str) else { continue };
-            let Some(version) = normalize_version(id, known_versions) else { continue };
+            let Ok(json) = read_json(&json_path) else {
+                continue;
+            };
+            let Some(id) = json.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(version) = normalize_version(id, known_versions) else {
+                continue;
+            };
             if json.get("inheritsFrom").and_then(Value::as_str).is_some() {
-
                 let (loader, loader_ver) = normalize_loader(id);
-                if loader != "Vanilla" && best.as_ref().is_some_and(|(v, l, _)| *v == version && *l == "Vanilla") {
+                if loader != "Vanilla"
+                    && best
+                        .as_ref()
+                        .is_some_and(|(v, l, _)| *v == version && *l == "Vanilla")
+                {
                     best = Some((version.clone(), loader, loader_ver));
                 }
                 continue;
@@ -802,12 +822,24 @@ fn parse_official(root: &Path, known_versions: &[String]) -> Result<Option<Disco
 }
 
 fn looks_like_game_dir(dir: &Path) -> bool {
-    ["saves", "mods", "config", "options.txt", "resourcepacks", "shaderpacks", "servers.dat"]
-        .iter()
-        .any(|entry| dir.join(entry).exists())
+    [
+        "saves",
+        "mods",
+        "config",
+        "options.txt",
+        "resourcepacks",
+        "shaderpacks",
+        "servers.dat",
+    ]
+    .iter()
+    .any(|entry| dir.join(entry).exists())
 }
 
-fn parse_generic(dir: &Path, _root: &Path, known_versions: &[String]) -> Result<Option<Discovered>, String> {
+fn parse_generic(
+    dir: &Path,
+    _root: &Path,
+    known_versions: &[String],
+) -> Result<Option<Discovered>, String> {
     let folder = dir_name(dir);
     let version = normalize_version(&folder, known_versions);
     let Some(version) = version else {
@@ -868,7 +900,9 @@ fn copy_game_contents(source: &Path, target: &Path, warnings: &mut Vec<String>) 
         if name.starts_with('.') || SKIP_ENTRIES.contains(&name.as_str()) {
             continue;
         }
-        let Ok(kind) = entry.file_type() else { continue };
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
         if kind.is_symlink() {
             continue;
         }
@@ -929,10 +963,19 @@ mod tests {
     #[test]
     fn normalizes_versions_and_loaders() {
         let known = vec!["1.20.1".into(), "1.21.1".into(), "26.4.1".into()];
-        assert_eq!(normalize_version("1.20.1-forge-47.2.0", &known).as_deref(), Some("1.20.1"));
+        assert_eq!(
+            normalize_version("1.20.1-forge-47.2.0", &known).as_deref(),
+            Some("1.20.1")
+        );
         assert_eq!(normalize_version("Oooo chicken mayo", &known), None);
-        assert_eq!(normalize_loader("neoforge 21.1.0"), ("NeoForge".into(), "21.1.0".into()));
-        assert_eq!(normalize_loader("Fabric"), ("Fabric".into(), "latest".into()));
+        assert_eq!(
+            normalize_loader("neoforge 21.1.0"),
+            ("NeoForge".into(), "21.1.0".into())
+        );
+        assert_eq!(
+            normalize_loader("Fabric"),
+            ("Fabric".into(), "latest".into())
+        );
     }
 
     #[test]
@@ -959,7 +1002,11 @@ mod tests {
         assert_eq!(imported.loader, "Forge");
         assert_eq!(imported.loader_version, "47.4.10");
         assert!(target.join("Changed Building/mods/example.jar").is_file());
-        assert!(target.join("Changed Building/saves/Test/level.dat").is_file());
+        assert!(
+            target
+                .join("Changed Building/saves/Test/level.dat")
+                .is_file()
+        );
         assert!(target.join("Changed Building/options.txt").is_file());
         assert!(!target.join("Changed Building/instance.json").exists());
         assert!(!target.join("Changed Building/logs").exists());
@@ -970,13 +1017,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("Prism/instances");
         let src = root.join("Fabric Pack");
-        write(&src.join("instance.cfg"), "name=Fabric Pack\niconKey=pack\n");
+        write(
+            &src.join("instance.cfg"),
+            "name=Fabric Pack\niconKey=pack\n",
+        );
         write(
             &src.join("mmc-pack.json"),
             r#"{"components":[{"uid":"net.minecraft","version":"1.21.1"},{"uid":"net.fabricmc.fabric-loader","version":"0.16.10"}]}"#,
         );
         write(&src.join(".minecraft/mods/fabric-api.jar"), "jar");
-        write(&src.join("instance.cfg"), "name=Fabric Pack\niconKey=pack\n");
+        write(
+            &src.join("instance.cfg"),
+            "name=Fabric Pack\niconKey=pack\n",
+        );
 
         let target = dir.path().join("target");
         let report = import_from_folder(&root, &[], &["1.21.1".into()], &target);
@@ -998,7 +1051,8 @@ mod tests {
             r#"{"name":"My Pack","gameVersion":"1.20.1","dependencies":{"net.fabricmc.fabric-loader":"0.15.0"}}"#,
         );
         write(&modrinth.join("My Pack/mods/a.jar"), "jar");
-        let report = import_from_folder(&modrinth, &[], &["1.20.1".into()], &dir.path().join("out1"));
+        let report =
+            import_from_folder(&modrinth, &[], &["1.20.1".into()], &dir.path().join("out1"));
         assert_eq!(report.launcher, "Modrinth App");
         assert_eq!(report.imported[0].loader, "Fabric");
         assert_eq!(report.imported[0].loader_version, "0.15.0");
@@ -1018,16 +1072,24 @@ mod tests {
     fn imports_official_and_generic_folders() {
         let dir = tempfile::tempdir().unwrap();
         let dot_mc = dir.path().join(".minecraft");
-        write(&dot_mc.join("versions/1.20.1/1.20.1.json"), r#"{"id":"1.20.1","type":"release"}"#);
+        write(
+            &dot_mc.join("versions/1.20.1/1.20.1.json"),
+            r#"{"id":"1.20.1","type":"release"}"#,
+        );
         write(&dot_mc.join("saves/World/level.dat"), "world");
         let report = import_from_folder(&dot_mc, &[], &["1.20.1".into()], &dir.path().join("out1"));
         assert_eq!(report.launcher, "Minecraft Launcher");
         assert_eq!(report.imported[0].version, "1.20.1");
-        assert!(dir.path().join("out1/minecraft/saves/World/level.dat").is_file());
+        assert!(
+            dir.path()
+                .join("out1/minecraft/saves/World/level.dat")
+                .is_file()
+        );
 
         let generic = dir.path().join("custom");
         write(&generic.join("1.20.1-Forge/mods/b.jar"), "jar");
-        let report = import_from_folder(&generic, &[], &["1.20.1".into()], &dir.path().join("out2"));
+        let report =
+            import_from_folder(&generic, &[], &["1.20.1".into()], &dir.path().join("out2"));
         assert_eq!(report.launcher, "Custom instances");
         assert_eq!(report.imported[0].loader, "Forge");
     }

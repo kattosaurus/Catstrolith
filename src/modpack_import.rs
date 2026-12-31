@@ -1,14 +1,3 @@
-
-
-
-
-
-
-
-
-
-
-
 use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -153,7 +142,11 @@ pub fn import_modpack_with_progress(
     })?;
 
     let names: HashSet<String> = (0..zip.len())
-        .filter_map(|index| zip.by_index(index).ok().map(|entry| entry.name().to_string()))
+        .filter_map(|index| {
+            zip.by_index(index)
+                .ok()
+                .map(|entry| entry.name().to_string())
+        })
         .collect();
 
     let used: HashSet<String> = existing_names
@@ -161,22 +154,36 @@ pub fn import_modpack_with_progress(
         .map(|name| name.to_lowercase())
         .collect();
 
-
-
     std::fs::create_dir_all(target_dir).map_err(|error| error.to_string())?;
     let staging = tempfile::tempdir_in(target_dir).map_err(|error| error.to_string())?;
     let stage = staging.path();
 
     let outcome = if names.contains("modrinth.index.json") {
         report(progress, 5, 100, "Generating Pack Version From Modrinth");
-        import_mrpack(&mut zip, &names, &used, known_versions, stage, archive, progress)
+        import_mrpack(
+            &mut zip,
+            &names,
+            &used,
+            known_versions,
+            stage,
+            archive,
+            progress,
+        )
     } else if names.contains("manifest.json") {
         report(progress, 5, 100, "Generating Pack Version From CurseForge");
         let bytes = read_zip_file(&mut zip, "manifest.json")?;
         let manifest: CurseManifest = serde_json::from_slice(&bytes)
             .map_err(|error| format!("Invalid CurseForge manifest.json: {error}"))?;
         if manifest.minecraft.version.is_some() {
-            import_curseforge(&mut zip, &names, manifest, &used, known_versions, stage, progress)
+            import_curseforge(
+                &mut zip,
+                &names,
+                manifest,
+                &used,
+                known_versions,
+                stage,
+                progress,
+            )
         } else {
             import_generic(archive, &used, known_versions, stage, progress)
         }
@@ -218,7 +225,8 @@ pub fn update_modpack_with_progress(
     }
 
     let staging = tempfile::tempdir_in(instances_dir).map_err(|error| error.to_string())?;
-    let mut imported = import_modpack_with_progress(archive, &[], known_versions, staging.path(), progress)?;
+    let mut imported =
+        import_modpack_with_progress(archive, &[], known_versions, staging.path(), progress)?;
     let staged_instance = staging.path().join(&imported.instance.name);
 
     report(progress, 95, 100, "Copying Overrides");
@@ -329,12 +337,7 @@ fn import_mrpack(
     for (idx, entry) in index.files.iter().enumerate() {
         let pct = 10 + ((idx + 1) * 75) / total_files;
         report(progress, pct, 100, "Downloading Mods");
-        if entry
-            .env
-            .as_ref()
-            .and_then(|env| env.client.as_deref())
-            == Some("unsupported")
-        {
+        if entry.env.as_ref().and_then(|env| env.client.as_deref()) == Some("unsupported") {
             continue;
         }
         let Some(relative) = safe_relative_path(&entry.path) else {
@@ -552,7 +555,8 @@ fn import_generic(
     extract_all(&mut zip, temp.path(), &mut warnings);
 
     report(progress, 75, 100, "Installing Mods");
-    let report_res = instance_import::import_from_folder(temp.path(), &[], known_versions, target_dir);
+    let report_res =
+        instance_import::import_from_folder(temp.path(), &[], known_versions, target_dir);
     let instance = report_res.imported.into_iter().next().ok_or_else(|| {
         format!(
             "No supported instance metadata found in {}. Expected modrinth.index.json, CurseForge manifest.json, or a launcher instance folder.",
@@ -598,10 +602,7 @@ fn fetch_named_file(
     url: &str,
     fallback: &str,
 ) -> Result<(String, Vec<u8>), String> {
-    let response = client
-        .get(url)
-        .send()
-        .map_err(|error| error.to_string())?;
+    let response = client.get(url).send().map_err(|error| error.to_string())?;
     if !response.status().is_success() {
         return Err(format!("HTTP {}", response.status()));
     }
@@ -611,7 +612,10 @@ fn fetch_named_file(
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
     let final_url = response.url().to_string();
-    let bytes = response.bytes().map_err(|error| error.to_string())?.to_vec();
+    let bytes = response
+        .bytes()
+        .map_err(|error| error.to_string())?
+        .to_vec();
     if bytes.starts_with(b"<!DOCTYPE") || bytes.starts_with(b"<html") {
         return Err("server returned an HTML page instead of the file".into());
     }
@@ -677,7 +681,6 @@ fn read_zip_file(zip: &mut ZipArchive<std::fs::File>, name: &str) -> Result<Vec<
         .map_err(|error| format!("Could not read {name}: {error}"))?;
     Ok(bytes)
 }
-
 
 fn safe_relative_path(raw: &str) -> Option<PathBuf> {
     let normalized = raw.replace('\\', "/");
@@ -850,7 +853,11 @@ const EXPORT_SKIP_DIRS: &[&str] = &[
     "backups",
 ];
 
-fn collect_export_files(root: &Path, current: &Path, out: &mut Vec<(PathBuf, String)>) -> Result<(), String> {
+fn collect_export_files(
+    root: &Path,
+    current: &Path,
+    out: &mut Vec<(PathBuf, String)>,
+) -> Result<(), String> {
     if !current.is_dir() {
         return Ok(());
     }
@@ -861,7 +868,11 @@ fn collect_export_files(root: &Path, current: &Path, out: &mut Vec<(PathBuf, Str
         let name = file_name.to_string_lossy();
         let file_type = entry.file_type().map_err(|error| error.to_string())?;
         if file_type.is_dir() {
-            if current == root && EXPORT_SKIP_DIRS.iter().any(|skip| skip.eq_ignore_ascii_case(&name)) {
+            if current == root
+                && EXPORT_SKIP_DIRS
+                    .iter()
+                    .any(|skip| skip.eq_ignore_ascii_case(&name))
+            {
                 continue;
             }
             collect_export_files(root, &path, out)?;
@@ -925,7 +936,10 @@ pub fn export_modpack_with_progress(
             ExportFormat::Mrpack => {
                 let mut dependencies = std::collections::HashMap::new();
                 dependencies.insert("minecraft".to_owned(), instance.version.clone());
-                if matches!(loader_lower.as_str(), "fabric" | "forge" | "neoforge" | "quilt") {
+                if matches!(
+                    loader_lower.as_str(),
+                    "fabric" | "forge" | "neoforge" | "quilt"
+                ) {
                     dependencies.insert(loader_lower, loader_version);
                 }
                 let index = ExportMrpackIndex {
@@ -943,7 +957,10 @@ pub fn export_modpack_with_progress(
             }
             ExportFormat::CurseForge => {
                 let mut mod_loaders = Vec::new();
-                if matches!(loader_lower.as_str(), "fabric" | "forge" | "neoforge" | "quilt") {
+                if matches!(
+                    loader_lower.as_str(),
+                    "fabric" | "forge" | "neoforge" | "quilt"
+                ) {
                     mod_loaders.push(ExportCurseLoader {
                         id: format!("{loader_lower}-{loader_version}"),
                         primary: true,
@@ -962,7 +979,8 @@ pub fn export_modpack_with_progress(
                     files: Vec::new(),
                     overrides: "overrides",
                 };
-                let json = serde_json::to_vec_pretty(&manifest).map_err(|error| error.to_string())?;
+                let json =
+                    serde_json::to_vec_pretty(&manifest).map_err(|error| error.to_string())?;
                 zip.start_file("manifest.json", options)
                     .map_err(|error| error.to_string())?;
                 zip.write_all(&json).map_err(|error| error.to_string())?;
@@ -1032,8 +1050,7 @@ mod tests {
         let mut zip = ZipArchive::new(file).unwrap();
         let bytes = read_zip_file(&mut zip, "modrinth.index.json").unwrap();
         let index: MrpackIndex = serde_json::from_slice(&bytes).unwrap();
-        let (version, loader, loader_version) =
-            mrpack_metadata(&index, &["1.20.1".into()], &pack);
+        let (version, loader, loader_version) = mrpack_metadata(&index, &["1.20.1".into()], &pack);
         assert_eq!(version.as_deref(), Some("1.20.1"));
         assert_eq!(loader, "Forge");
         assert_eq!(loader_version, "47.4.28");
@@ -1046,7 +1063,11 @@ mod tests {
         assert_eq!(safe_relative_path("/etc/passwd"), None);
         assert_eq!(safe_relative_path("C:/evil.jar"), None);
         assert_eq!(
-            filename_from(Some("attachment; filename=\"foo-1.20.1.jar\""), "", "fallback.jar"),
+            filename_from(
+                Some("attachment; filename=\"foo-1.20.1.jar\""),
+                "",
+                "fallback.jar"
+            ),
             "foo-1.20.1.jar"
         );
     }
@@ -1084,12 +1105,24 @@ mod tests {
             std::fs::read_to_string(target.join("Changed Vanilla 1 20 1/options.txt")).unwrap(),
             "gamma:1.0"
         );
-        assert!(target.join("Changed Vanilla 1 20 1/mods/bundled.jar").is_file());
-        assert!(!target.join("Changed Vanilla 1 20 1/modrinth.index.json").exists());
+        assert!(
+            target
+                .join("Changed Vanilla 1 20 1/mods/bundled.jar")
+                .is_file()
+        );
+        assert!(
+            !target
+                .join("Changed Vanilla 1 20 1/modrinth.index.json")
+                .exists()
+        );
 
         let digest = ring::digest::digest(&ring::digest::SHA512, b"hello");
         let hex: String = digest.as_ref().iter().map(|b| format!("{b:02x}")).collect();
-        assert!(hash_matches(&ring::digest::SHA512, b"hello", &hex.to_uppercase()));
+        assert!(hash_matches(
+            &ring::digest::SHA512,
+            b"hello",
+            &hex.to_uppercase()
+        ));
         assert!(!hash_matches(&ring::digest::SHA512, b"world", &hex));
     }
 
@@ -1150,22 +1183,40 @@ mod tests {
         };
 
         let mrpack = dir.path().join("pack.mrpack");
-        let exp_mr = export_modpack_with_progress(&instance, &src, &mrpack, ExportFormat::Mrpack, None).unwrap();
+        let exp_mr =
+            export_modpack_with_progress(&instance, &src, &mrpack, ExportFormat::Mrpack, None)
+                .unwrap();
         assert_eq!(exp_mr.file_count, 3);
-        let imp_mr = import_modpack(&mrpack, &[], &["1.20.1".into()], &dir.path().join("re_mr")).unwrap();
+        let imp_mr =
+            import_modpack(&mrpack, &[], &["1.20.1".into()], &dir.path().join("re_mr")).unwrap();
         assert_eq!(imp_mr.instance.version, "1.20.1");
         assert_eq!(imp_mr.instance.loader, "Fabric");
         assert_eq!(imp_mr.instance.loader_version, "0.16.0");
-        assert!(dir.path().join("re_mr/My Export Pack/mods/example.jar").is_file());
-        assert!(!dir.path().join("re_mr/My Export Pack/logs/latest.log").exists());
+        assert!(
+            dir.path()
+                .join("re_mr/My Export Pack/mods/example.jar")
+                .is_file()
+        );
+        assert!(
+            !dir.path()
+                .join("re_mr/My Export Pack/logs/latest.log")
+                .exists()
+        );
 
         let cf_zip = dir.path().join("pack.zip");
-        let exp_cf = export_modpack_with_progress(&instance, &src, &cf_zip, ExportFormat::CurseForge, None).unwrap();
+        let exp_cf =
+            export_modpack_with_progress(&instance, &src, &cf_zip, ExportFormat::CurseForge, None)
+                .unwrap();
         assert_eq!(exp_cf.file_count, 3);
-        let imp_cf = import_modpack(&cf_zip, &[], &["1.20.1".into()], &dir.path().join("re_cf")).unwrap();
+        let imp_cf =
+            import_modpack(&cf_zip, &[], &["1.20.1".into()], &dir.path().join("re_cf")).unwrap();
         assert_eq!(imp_cf.instance.version, "1.20.1");
         assert_eq!(imp_cf.instance.loader, "Fabric");
         assert_eq!(imp_cf.instance.loader_version, "0.16.0");
-        assert!(dir.path().join("re_cf/My Export Pack/config/test.cfg").is_file());
+        assert!(
+            dir.path()
+                .join("re_cf/My Export Pack/config/test.cfg")
+                .is_file()
+        );
     }
 }

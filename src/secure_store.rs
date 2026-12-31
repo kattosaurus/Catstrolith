@@ -1,23 +1,6 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 use std::path::Path;
 
-use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
+use ring::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use ring::rand::{SecureRandom, SystemRandom};
 use zeroize::Zeroize;
 
@@ -73,10 +56,6 @@ fn open(key: &[u8; 32], data: &[u8]) -> Result<Vec<u8>, String> {
 fn dpapi_entropy(storage_dir: &Path) -> Vec<u8> {
     use ring::digest::{SHA256, digest};
 
-
-
-
-
     let mut input = b"Catstrolith DPAPI entropy v1".to_vec();
     input.extend_from_slice(storage_dir.to_string_lossy().as_bytes());
     digest(&SHA256, &input).as_ref().to_vec()
@@ -86,7 +65,7 @@ fn dpapi_entropy(storage_dir: &Path) -> Vec<u8> {
 fn dpapi_protect(plaintext: &[u8], storage_dir: &Path) -> Result<Vec<u8>, String> {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Cryptography::{
-        CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB, CryptProtectData,
+        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData,
     };
 
     let entropy = dpapi_entropy(storage_dir);
@@ -128,7 +107,7 @@ fn dpapi_protect(plaintext: &[u8], storage_dir: &Path) -> Result<Vec<u8>, String
 fn dpapi_unprotect(blob: &[u8], storage_dir: &Path) -> Result<Vec<u8>, String> {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Cryptography::{
-        CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB, CryptUnprotectData,
+        CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptUnprotectData,
     };
 
     let entropy = dpapi_entropy(storage_dir);
@@ -166,7 +145,6 @@ fn dpapi_unprotect(blob: &[u8], storage_dir: &Path) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-
 #[cfg(windows)]
 pub fn restrict_file_acl(path: &Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
@@ -176,11 +154,11 @@ pub fn restrict_file_acl(path: &Path) -> Result<(), String> {
         TRUSTEE_IS_USER, TRUSTEE_W,
     };
     use windows_sys::Win32::Security::{
-        ACL, DACL_SECURITY_INFORMATION, NO_INHERITANCE, OWNER_SECURITY_INFORMATION,
+        ACL, AllocateAndInitializeSid, DACL_SECURITY_INFORMATION, FreeSid, GetTokenInformation,
+        InitializeSecurityDescriptor, NO_INHERITANCE, OWNER_SECURITY_INFORMATION,
         PROTECTED_DACL_SECURITY_INFORMATION, PSID, SECURITY_DESCRIPTOR, SECURITY_NT_AUTHORITY,
-        TOKEN_QUERY, TOKEN_USER, TokenUser, AllocateAndInitializeSid, FreeSid, GetTokenInformation,
-        InitializeSecurityDescriptor, SetFileSecurityW, SetSecurityDescriptorDacl,
-        SetSecurityDescriptorOwner,
+        SetFileSecurityW, SetSecurityDescriptorDacl, SetSecurityDescriptorOwner, TOKEN_QUERY,
+        TOKEN_USER, TokenUser,
     };
     use windows_sys::Win32::System::SystemServices::{
         SECURITY_DESCRIPTOR_REVISION, SECURITY_LOCAL_SYSTEM_RID,
@@ -251,10 +229,17 @@ pub fn restrict_file_acl(path: &Path) -> Result<(), String> {
             },
         ];
         let mut acl: *mut ACL = std::ptr::null_mut();
-        let status = SetEntriesInAclW(entries.len() as u32, entries.as_ptr(), std::ptr::null(), &mut acl);
+        let status = SetEntriesInAclW(
+            entries.len() as u32,
+            entries.as_ptr(),
+            std::ptr::null(),
+            &mut acl,
+        );
         FreeSid(system_sid);
         if status != 0 || acl.is_null() {
-            return Err(format!("Could not build a private file ACL (error {status})"));
+            return Err(format!(
+                "Could not build a private file ACL (error {status})"
+            ));
         }
 
         let mut sd = SECURITY_DESCRIPTOR::default();
@@ -302,8 +287,7 @@ fn unwrap_key(wrapped_key: &[u8], storage_dir: &Path) -> Result<[u8; 32], String
     #[cfg(not(windows))]
     let mut raw = {
         let key_path = storage_dir.join("accounts.key");
-        std::fs::read(&key_path)
-            .map_err(|e| format!("Could not read the encryption key: {e}"))?
+        std::fs::read(&key_path).map_err(|e| format!("Could not read the encryption key: {e}"))?
     };
     let result = if raw.len() != 32 {
         Err("The stored encryption key has an unexpected size".into())
@@ -340,7 +324,8 @@ fn parse_envelope(bytes: &[u8]) -> Result<(&[u8], &[u8]), String> {
     if &bytes[..MAGIC.len()] != MAGIC {
         return Err("Encrypted file has an unrecognized format".into());
     }
-    let key_len = u32::from_le_bytes(bytes[MAGIC.len()..MAGIC.len() + 4].try_into().unwrap()) as usize;
+    let key_len =
+        u32::from_le_bytes(bytes[MAGIC.len()..MAGIC.len() + 4].try_into().unwrap()) as usize;
     let start = MAGIC.len() + 4;
     let payload_start = start
         .checked_add(key_len)
@@ -351,19 +336,16 @@ fn parse_envelope(bytes: &[u8]) -> Result<(&[u8], &[u8]), String> {
     Ok((&bytes[start..payload_start], &bytes[payload_start..]))
 }
 
-
-
 pub fn write_secret(path: &Path, plaintext: &[u8]) -> Result<(), String> {
     let storage_dir = path.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(storage_dir).map_err(|e| e.to_string())?;
 
     let existing = std::fs::read(path).ok();
-    let (mut key, wrapped_key) = match existing.as_deref().and_then(|bytes| parse_envelope(bytes).ok()) {
-        Some((wrapped, _payload)) => {
-
-
-            (unwrap_key(wrapped, storage_dir)?, wrapped.to_vec())
-        }
+    let (mut key, wrapped_key) = match existing
+        .as_deref()
+        .and_then(|bytes| parse_envelope(bytes).ok())
+    {
+        Some((wrapped, _payload)) => (unwrap_key(wrapped, storage_dir)?, wrapped.to_vec()),
         None => {
             let fresh = random_bytes::<32>()?;
             let wrapped = wrap_key(&fresh, storage_dir)?;
@@ -399,7 +381,6 @@ pub fn write_secret(path: &Path, plaintext: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-
 pub fn read_secret(path: &Path) -> Result<Vec<u8>, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("Could not read encrypted store: {e}"))?;
     let (wrapped_key, payload) = parse_envelope(&bytes)?;
@@ -409,7 +390,6 @@ pub fn read_secret(path: &Path) -> Result<Vec<u8>, String> {
     key.zeroize();
     result
 }
-
 
 pub fn secure_delete(path: &Path) {
     if let Ok(metadata) = std::fs::metadata(path) {
@@ -451,7 +431,6 @@ mod tests {
         let raw = std::fs::read(&path).unwrap();
         assert!(!raw.windows(10).any(|w| w == b"SuperSecret"));
         assert_eq!(&raw[..MAGIC.len()], MAGIC);
-
 
         write_secret(&path, b"updated secret").unwrap();
         assert_eq!(read_secret(&path).unwrap(), b"updated secret");

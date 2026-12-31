@@ -53,7 +53,9 @@ fn env_dir(name: &str) -> Result<PathBuf, String> {
 }
 
 fn settings_path() -> Result<PathBuf, String> {
-    Ok(env_dir("APPDATA")?.join(".catstrolith").join("catstrolith.conf"))
+    Ok(env_dir("APPDATA")?
+        .join(".catstrolith")
+        .join("catstrolith.conf"))
 }
 
 fn save_settings(settings: &Settings) -> Result<(), String> {
@@ -109,7 +111,6 @@ struct App {
 
 impl App {
     fn boot() -> (Self, Task<Message>) {
-
         let settings: Settings = settings_path()
             .ok()
             .and_then(|p| std::fs::read(p).ok())
@@ -159,7 +160,6 @@ impl App {
             Message::Next => match self.page {
                 Page::Welcome => self.page = Page::Customize,
                 Page::Customize => {
-
                     if let Err(error) = save_settings(&self.settings) {
                         self.logs = vec![format!("Could not save settings: {error}")];
                         self.page = Page::Installing;
@@ -179,7 +179,6 @@ impl App {
                 }
                 Page::Installing => {}
                 Page::Done => {
-
                     if self.open_app {
                         if let Some(exe) = &self.installed {
                             let _ = std::process::Command::new("explorer.exe").arg(exe).spawn();
@@ -234,8 +233,9 @@ impl App {
             "Forest" => iced::color!(0x5eaa78),
             "Rose" => iced::color!(0xd45f83),
             "Sunset" => iced::color!(0xe07b55),
-            "Amethyst" => iced::color!(0x8b70d6),
-            _ => iced::color!(0x9c68b3),
+            "Katto" => iced::color!(0x8b70d6),
+            "Amethyst" => iced::color!(0x9c68b3),
+            _ => iced::color!(0x8b70d6),
         };
         Theme::custom(self.settings.theme.clone(), palette)
     }
@@ -251,7 +251,9 @@ impl App {
             mouse_area(
                 container(
                     row![
-                        image(image::Handle::from_bytes(APP_ICON)).width(28).height(28),
+                        image(image::Handle::from_bytes(APP_ICON))
+                            .width(28)
+                            .height(28),
                         text("Catstrolith Installer").size(16).font(semibold()),
                     ]
                     .spacing(8)
@@ -410,7 +412,10 @@ fn powershell(script: &str) -> Result<(), String> {
         command.creation_flags(0x0800_0000);
     }
     let status = command.status().map_err(|e| e.to_string())?;
-    status.success().then_some(()).ok_or_else(|| "PowerShell command failed".into())
+    status
+        .success()
+        .then_some(())
+        .ok_or_else(|| "PowerShell command failed".into())
 }
 
 fn quote(path: &Path) -> String {
@@ -456,7 +461,9 @@ async fn run_install(all_users: bool, out: &mut Sender<Message>) -> Result<PathB
     let folder = if all_users {
         env_dir("ProgramFiles")?.join("Catstrolith")
     } else {
-        env_dir("LOCALAPPDATA")?.join("Programs").join("Catstrolith")
+        env_dir("LOCALAPPDATA")?
+            .join("Programs")
+            .join("Catstrolith")
     };
 
     log(out, "Looking for the latest version...", 0.05).await;
@@ -487,7 +494,10 @@ async fn run_install(all_users: bool, out: &mut Sender<Message>) -> Result<PathB
             _ => String::new(),
         };
         latest_release(&listing).unwrap_or_else(|| {
-            format!("Catstrolith-{}.exe", chrono::Local::now().format("%d.%m.%Y"))
+            format!(
+                "Catstrolith-{}.exe",
+                chrono::Local::now().format("%d.%m.%Y")
+            )
         })
     };
 
@@ -508,7 +518,9 @@ async fn run_install(all_users: bool, out: &mut Sender<Message>) -> Result<PathB
             let percent = bytes.len() as u64 * 100 / total;
             if percent > shown {
                 shown = percent;
-                let _ = out.send(Message::Progress(0.1 + 0.75 * percent as f32 / 100.0)).await;
+                let _ = out
+                    .send(Message::Progress(0.1 + 0.75 * percent as f32 / 100.0))
+                    .await;
             }
         }
     }

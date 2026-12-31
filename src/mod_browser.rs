@@ -79,6 +79,12 @@ impl Source {
     }
 }
 
+impl std::fmt::Display for Source {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.label())
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Project {
     pub source: Source,
@@ -146,14 +152,17 @@ async fn search_modrinth(
     loader: &str,
     project_type: ProjectType,
 ) -> Result<Vec<Project>, String> {
-    let mut facets = vec![vec![format!("project_type:{}", project_type.modrinth_tag())]];
+    let mut facets = vec![vec![format!(
+        "project_type:{}",
+        project_type.modrinth_tag()
+    )]];
     if !game_version.is_empty() {
         facets.push(vec![format!("versions:{game_version}")]);
     }
     if project_type == ProjectType::Mod {
-      if let Some(loader) = modrinth_loader(loader) {
-        facets.push(vec![format!("categories:{loader}")]);
-      }
+        if let Some(loader) = modrinth_loader(loader) {
+            facets.push(vec![format!("categories:{loader}")]);
+        }
     }
     let facets = serde_json::to_string(&facets).map_err(|error| error.to_string())?;
     let response = client
@@ -165,12 +174,27 @@ async fn search_modrinth(
         ])
         .send()
         .await
-        .map_err(|error| crate::langf("error.provider.search_failed", &[("provider", "Modrinth"), ("error", &error.to_string())]))?
+        .map_err(|error| {
+            crate::langf(
+                "error.provider.search_failed",
+                &[("provider", "Modrinth"), ("error", &error.to_string())],
+            )
+        })?
         .error_for_status()
-        .map_err(|error| crate::langf("error.provider.search_failed", &[("provider", "Modrinth"), ("error", &error.to_string())]))?
+        .map_err(|error| {
+            crate::langf(
+                "error.provider.search_failed",
+                &[("provider", "Modrinth"), ("error", &error.to_string())],
+            )
+        })?
         .json::<Value>()
         .await
-        .map_err(|error| crate::langf("error.provider.invalid_search_data", &[("provider", "Modrinth"), ("error", &error.to_string())]))?;
+        .map_err(|error| {
+            crate::langf(
+                "error.provider.invalid_search_data",
+                &[("provider", "Modrinth"), ("error", &error.to_string())],
+            )
+        })?;
 
     let projects = response["hits"]
         .as_array()
@@ -229,18 +253,31 @@ async fn search_curseforge(
     let response = request
         .send()
         .await
-        .map_err(|error| crate::langf("error.provider.search_failed", &[("provider", "CurseForge"), ("error", &error.to_string())]))?
+        .map_err(|error| {
+            crate::langf(
+                "error.provider.search_failed",
+                &[("provider", "CurseForge"), ("error", &error.to_string())],
+            )
+        })?
         .error_for_status()
         .map_err(|error| {
             if error.status() == Some(reqwest::StatusCode::TOO_MANY_REQUESTS) {
                 crate::lang("error.provider.busy")
             } else {
-                crate::langf("error.provider.search_failed", &[("provider", "CurseForge"), ("error", &error.to_string())])
+                crate::langf(
+                    "error.provider.search_failed",
+                    &[("provider", "CurseForge"), ("error", &error.to_string())],
+                )
             }
         })?
         .json::<Value>()
         .await
-        .map_err(|error| crate::langf("error.provider.invalid_search_data", &[("provider", "CurseForge"), ("error", &error.to_string())]))?;
+        .map_err(|error| {
+            crate::langf(
+                "error.provider.invalid_search_data",
+                &[("provider", "CurseForge"), ("error", &error.to_string())],
+            )
+        })?;
 
     let projects = response["data"]
         .as_array()
@@ -272,32 +309,47 @@ async fn search_curseforge(
     Ok(projects)
 }
 
-pub async fn search(query: String, game_version: String, loader: String, project_type: ProjectType) -> (Vec<Project>, String) {
+pub async fn search(
+    query: String,
+    game_version: String,
+    loader: String,
+    project_type: ProjectType,
+    source: Source,
+) -> (Vec<Project>, String) {
     let client = match reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(20))
         .user_agent(concat!("Catstrolith/", env!("CARGO_PKG_VERSION")))
         .build()
     {
         Ok(client) => client,
-        Err(error) => return (Vec::new(), crate::langf("error.mod.search_start_failed", &[("error", &error.to_string())])),
+        Err(error) => {
+            return (
+                Vec::new(),
+                crate::langf(
+                    "error.mod.search_start_failed",
+                    &[("error", &error.to_string())],
+                ),
+            );
+        }
     };
 
-    let (modrinth, curseforge) = iced::futures::future::join(
-        search_modrinth(&client, &query, &game_version, &loader, project_type),
-        search_curseforge(&client, &query, &game_version, &loader, project_type),
-    )
-    .await;
+    let (mut projects, error) = match source {
+        Source::Modrinth => search_modrinth(&client, &query, &game_version, &loader, project_type)
+            .await
+            .map(|projects| (projects, String::new()))
+            .unwrap_or_else(|error| (Vec::new(), error)),
+        Source::CurseForge => {
+            search_curseforge(&client, &query, &game_version, &loader, project_type)
+                .await
+                .map(|projects| (projects, String::new()))
+                .unwrap_or_else(|error| (Vec::new(), error))
+        }
+    };
+    load_project_icons(&mut projects).await;
+    (projects, error)
+}
 
-    let mut projects = Vec::new();
-    let mut errors = Vec::new();
-    match modrinth {
-        Ok(found) => projects.extend(found),
-        Err(error) => errors.push(error),
-    }
-    match curseforge {
-        Ok(found) => projects.extend(found),
-        Err(error) => errors.push(error),
-    }
+async fn load_project_icons(projects: &mut [Project]) {
     let icon_client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(6))
         .build()
@@ -327,19 +379,33 @@ pub async fn search(query: String, game_version: String, loader: String, project
     for (project, icon_bytes) in projects.iter_mut().zip(icon_results) {
         project.icon_bytes = icon_bytes;
     }
-    (projects, errors.join("  "))
 }
 
 async fn response_json(request: reqwest::RequestBuilder, provider: &str) -> Result<Value, String> {
     request
         .send()
         .await
-        .map_err(|error| crate::langf("error.provider.request_failed", &[("provider", provider), ("error", &error.to_string())]))?
+        .map_err(|error| {
+            crate::langf(
+                "error.provider.request_failed",
+                &[("provider", provider), ("error", &error.to_string())],
+            )
+        })?
         .error_for_status()
-        .map_err(|error| crate::langf("error.provider.request_failed", &[("provider", provider), ("error", &error.to_string())]))?
+        .map_err(|error| {
+            crate::langf(
+                "error.provider.request_failed",
+                &[("provider", provider), ("error", &error.to_string())],
+            )
+        })?
         .json::<Value>()
         .await
-        .map_err(|error| crate::langf("error.provider.invalid_data", &[("provider", provider), ("error", &error.to_string())]))
+        .map_err(|error| {
+            crate::langf(
+                "error.provider.invalid_data",
+                &[("provider", provider), ("error", &error.to_string())],
+            )
+        })
 }
 
 async fn modrinth_dependencies(
@@ -768,7 +834,16 @@ pub async fn install(
     target_dir: PathBuf,
     project_type: ProjectType,
 ) -> Result<InstallOutcome, String> {
-    install_with_progress(project, instance_name, game_version, loader, target_dir, project_type, None).await
+    install_with_progress(
+        project,
+        instance_name,
+        game_version,
+        loader,
+        target_dir,
+        project_type,
+        None,
+    )
+    .await
 }
 
 pub async fn install_with_progress(
@@ -790,35 +865,50 @@ pub async fn install_with_progress(
         .build()
         .map_err(|error| error.to_string())?;
 
-    let (download_url, file_name, dependencies) = match project.source {
+    let (download_url, file_name, mut dependencies) = match project.source {
         Source::Modrinth => {
             report_progress(progress, 15, 100, "Getting Files From Modrinth");
-            let mut request = client.get(format!("https://api.modrinth.com/v2/project/{}/version", project.id));
+            let mut request = client.get(format!(
+                "https://api.modrinth.com/v2/project/{}/version",
+                project.id
+            ));
             if !game_version.is_empty() {
-                request = request.query(&[("game_versions", serde_json::to_string(&[game_version.as_str()]).map_err(|error| error.to_string())?)]);
+                request = request.query(&[(
+                    "game_versions",
+                    serde_json::to_string(&[game_version.as_str()])
+                        .map_err(|error| error.to_string())?,
+                )]);
             }
-            let loader_tag = (project_type == ProjectType::Mod).then(|| modrinth_loader(&loader)).flatten();
+            let loader_tag = (project_type == ProjectType::Mod)
+                .then(|| modrinth_loader(&loader))
+                .flatten();
             if let Some(loader_tag) = loader_tag {
-                request = request.query(&[("loaders", serde_json::to_string(&[loader_tag]).map_err(|error| error.to_string())?)]);
+                request = request.query(&[(
+                    "loaders",
+                    serde_json::to_string(&[loader_tag]).map_err(|error| error.to_string())?,
+                )]);
             }
-            let versions = response_json(request, "Modrinth")
-            .await?;
+            let versions = response_json(request, "Modrinth").await?;
             let version = versions
                 .as_array()
                 .into_iter()
                 .flatten()
                 .find(|version| {
                     version["version_type"].as_str() == Some("release")
-                        && (loader_tag.is_none() || modrinth_version_matches(version, &game_version, loader_tag.unwrap()))
+                        && (loader_tag.is_none()
+                            || modrinth_version_matches(
+                                version,
+                                &game_version,
+                                loader_tag.unwrap(),
+                            ))
                 })
                 .or_else(|| {
                     versions.as_array().into_iter().flatten().find(|version| {
-                        loader_tag.is_none() || modrinth_version_matches(version, &game_version, loader_tag.unwrap())
+                        loader_tag.is_none()
+                            || modrinth_version_matches(version, &game_version, loader_tag.unwrap())
                     })
                 })
-                .ok_or_else(|| {
-                    crate::lang("error.provider.no_modrinth_file")
-                })?;
+                .ok_or_else(|| crate::lang("error.provider.no_modrinth_file"))?;
             let files = version["files"]
                 .as_array()
                 .ok_or_else(|| crate::lang("error.provider.no_downloadable_file"))?;
@@ -855,9 +945,9 @@ pub async fn install_with_progress(
                     ("index", "0"),
                 ]);
             if project_type == ProjectType::Mod {
-              if let Some(loader_type) = curseforge_loader(&loader) {
-                request = request.query(&[("modLoaderType", loader_type)]);
-              }
+                if let Some(loader_type) = curseforge_loader(&loader) {
+                    request = request.query(&[("modLoaderType", loader_type)]);
+                }
             }
             let files = response_json(request, "CurseForge").await?;
             let file = files["data"]
@@ -878,18 +968,14 @@ pub async fn install_with_progress(
                         file["fileDate"].as_str().unwrap_or_default(),
                     )
                 })
-                .ok_or_else(|| {
-                    crate::lang("error.provider.no_curseforge_file")
-                })?;
+                .ok_or_else(|| crate::lang("error.provider.no_curseforge_file"))?;
             let dependencies =
                 curseforge_dependencies(&client, file["dependencies"].as_array()).await;
             (
                 file["downloadUrl"]
                     .as_str()
                     .filter(|url| !url.is_empty())
-                    .ok_or_else(|| {
-                        crate::lang("error.provider.curseforge_api_blocked")
-                    })?
+                    .ok_or_else(|| crate::lang("error.provider.curseforge_api_blocked"))?
                     .to_owned(),
                 file["fileName"]
                     .as_str()
@@ -900,6 +986,8 @@ pub async fn install_with_progress(
         }
     };
 
+    load_project_icons(&mut dependencies).await;
+
     let url = reqwest::Url::parse(&download_url).map_err(|error| error.to_string())?;
     if url.scheme() != "https" {
         return Err(crate::lang("error.download.insecure_url"));
@@ -909,16 +997,27 @@ pub async fn install_with_progress(
         .get(url.clone())
         .send()
         .await
-        .map_err(|error| crate::langf("error.mod.download_failed", &[("project", &project.title), ("error", &error.to_string())]))?
+        .map_err(|error| {
+            crate::langf(
+                "error.mod.download_failed",
+                &[("project", &project.title), ("error", &error.to_string())],
+            )
+        })?
         .error_for_status()
-        .map_err(|error| crate::langf("error.mod.download_failed", &[("project", &project.title), ("error", &error.to_string())]))?;
+        .map_err(|error| {
+            crate::langf(
+                "error.mod.download_failed",
+                &[("project", &project.title), ("error", &error.to_string())],
+            )
+        })?;
     let total_bytes = response.content_length();
     let mut bytes = Vec::with_capacity(total_bytes.unwrap_or(0) as usize);
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|error| crate::langf("error.mod.read_failed", &[("project", &project.title), ("error", &error.to_string())]))?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
+        crate::langf(
+            "error.mod.read_failed",
+            &[("project", &project.title), ("error", &error.to_string())],
+        )
+    })? {
         bytes.extend_from_slice(&chunk);
         if let Some(total) = total_bytes.filter(|&t| t > 0) {
             let pct = 25 + ((bytes.len() as u64 * 70) / total).min(70) as usize;
@@ -933,7 +1032,10 @@ pub async fn install_with_progress(
     if destination.exists() {
         report_progress(progress, 100, 100, "Installing Mods");
         return Ok(InstallOutcome {
-            message: crate::langf("mod.status.already_installed", &[("project", &project.title), ("instance", &instance_name)]),
+            message: crate::langf(
+                "mod.status.already_installed",
+                &[("project", &project.title), ("instance", &instance_name)],
+            ),
             dependencies,
             downloaded_path: destination,
         });
@@ -941,7 +1043,10 @@ pub async fn install_with_progress(
     std::fs::write(&destination, bytes).map_err(|error| error.to_string())?;
     report_progress(progress, 100, 100, "Installing Mods");
     Ok(InstallOutcome {
-        message: crate::langf("mod.status.installed", &[("project", &project.title), ("instance", &instance_name)]),
+        message: crate::langf(
+            "mod.status.installed",
+            &[("project", &project.title), ("instance", &instance_name)],
+        ),
         dependencies,
         downloaded_path: destination,
     })
