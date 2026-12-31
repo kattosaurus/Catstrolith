@@ -540,6 +540,31 @@ async fn run_install(all_users: bool, out: &mut Sender<Message>) -> Result<PathB
     }
     std::fs::rename(&staging, &target).map_err(|e| e.to_string())?;
 
+    log(out, "Downloading catstrolith-updater.exe...", 0.90).await;
+    let updater_resp = client
+        .get(format!("{UPDATE_BASE_URL}catstrolith-updater.exe"))
+        .send()
+        .await
+        .map_err(|e| format!("Could not download updater: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("Could not download updater: {e}"))?;
+    let updater_bytes = updater_resp
+        .bytes()
+        .await
+        .map_err(|e| format!("Could not read updater download: {e}"))?;
+    if !updater_bytes.starts_with(b"MZ") {
+        return Err("The updater download is not a Windows program.".into());
+    }
+    let updater_target = folder.join("catstrolith-updater.exe");
+    let updater_staging = folder.join("catstrolith-updater.exe.download");
+    std::fs::write(&updater_staging, &updater_bytes).map_err(|e| e.to_string())?;
+    if updater_target.exists() {
+        let updater_old = folder.join("catstrolith-updater.exe.old");
+        let _ = std::fs::remove_file(&updater_old);
+        let _ = std::fs::rename(&updater_target, &updater_old);
+    }
+    std::fs::rename(&updater_staging, &updater_target).map_err(|e| e.to_string())?;
+
     log(out, "Creating the Start menu shortcut...", 0.95).await;
     let base = env_dir(if all_users { "ProgramData" } else { "APPDATA" })?;
     let link = base.join(r"Microsoft\Windows\Start Menu\Programs\Catstrolith.lnk");

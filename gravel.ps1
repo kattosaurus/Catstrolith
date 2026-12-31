@@ -196,6 +196,12 @@ function Invoke-Deploy($config, [string]$releaseId) {
     $remoteDirectory = $config.remoteDirectory
     Write-Host "[1/4] Building $($config.binary)..."
     $releasePath = Invoke-Build $config $releaseId
+    $updaterPath = $null
+    if ($config.binary -eq 'catstrolith') {
+        Write-Host "[1/4] Building catstrolith-updater..."
+        $updaterConfig = [ordered]@{ binary = 'catstrolith-updater' }
+        $updaterPath = Invoke-Build $updaterConfig $releaseId
+    }
 
     # Give up on an unreachable or dropped connection instead of waiting silently
     $sshOptions = @('-o', 'ConnectTimeout=15', '-o', 'ServerAliveInterval=15')
@@ -238,6 +244,14 @@ function Invoke-Deploy($config, [string]$releaseId) {
         scp @sshOptions -- $releasePath "${target}:$remoteDirectory/$fileName"
         if ($LASTEXITCODE -ne 0) {
             throw "Upload failed for $fileName."
+        }
+        if ($updaterPath) {
+            $updaterSize = '{0:N1} MB' -f ((Get-Item -LiteralPath $updaterPath).Length / 1MB)
+            Write-Host "[3/4] Uploading catstrolith-updater.exe ($updaterSize)..."
+            scp @sshOptions -- $updaterPath "${target}:$remoteDirectory/catstrolith-updater.exe"
+            if ($LASTEXITCODE -ne 0) {
+                throw "Upload failed for catstrolith-updater.exe."
+            }
         }
 
         Write-Host '[4/4] Setting up: updating latest.txt...'

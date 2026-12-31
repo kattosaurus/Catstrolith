@@ -803,16 +803,53 @@ fn launcher_temp_dir() -> PathBuf {
     launcher_dir().join("temp")
 }
 
-fn launcher_binaries_dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(launcher_dir)
-        .join("Programs")
-        .join("Catstrolith")
+#[cfg(not(debug_assertions))]
+fn updater_exe_name() -> &'static str {
+    #[cfg(windows)]
+    {
+        "catstrolith-updater.exe"
+    }
+    #[cfg(not(windows))]
+    {
+        "catstrolith-updater"
+    }
 }
 
-fn installed_executable_path() -> PathBuf {
-    launcher_binaries_dir().join("Catstrolith.exe")
+#[cfg(not(debug_assertions))]
+fn spawn_updater() {
+    let Ok(current_exe) = std::env::current_exe() else {
+        append_console_log("Could not determine current executable path to start updater.");
+        return;
+    };
+    let updater_path = current_exe
+        .parent()
+        .map(|dir| dir.join(updater_exe_name()))
+        .unwrap_or_else(|| PathBuf::from(updater_exe_name()));
+    if !updater_path.is_file() {
+        append_console_log(&format!(
+            "Updater executable not found at {}.",
+            updater_path.display()
+        ));
+        return;
+    }
+
+    let mut command = hidden_command(&updater_path);
+    command
+        .arg("--pid")
+        .arg(std::process::id().to_string())
+        .arg("--launcher")
+        .arg(&current_exe)
+        .arg("--version")
+        .arg(env!("CATSTROLITH_RELEASE_ID"))
+        .arg("--")
+        .args(std::env::args_os().skip(1));
+
+    if let Err(error) = command.spawn() {
+        append_console_log(&format!(
+            "Could not start updater at {}: {error}",
+            updater_path.display()
+        ));
+    }
 }
 
 fn instances_dir() -> PathBuf {
@@ -978,246 +1015,6 @@ fn hidden_command<S: AsRef<std::ffi::OsStr>>(program: S) -> std::process::Comman
         command.creation_flags(CREATE_NO_WINDOW);
     }
     command
-}
-
-const UPDATE_BASE_URL: &str = "https://cdn.kattosaur.us/catstrolith/binaries/";
-const PRE_RELEASE_MESSAGE: &str = "Detected pre-release mode! If you're an user and you see this, it's bad!! Please report this as a bug at https://kattosaur.us/discord";
-
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum ReleaseId {
-    Date(chrono::NaiveDate),
-    Version(u32, u32, u32),
-}
-
-impl std::fmt::Display for ReleaseId {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Date(date) => write!(formatter, "{}", date.format("%d.%m.%Y")),
-            Self::Version(year, version, patch) => write!(formatter, "{year}.{version}.{patch}"),
-        }
-    }
-}
-
-#[derive(Clone)]
-struct VersionedRelease {
-    id: ReleaseId,
-    file_name: String,
-}
-
-fn parse_release_id(value: &str) -> Option<ReleaseId> {
-    if let Ok(date) = chrono::NaiveDate::parse_from_str(value, "%d.%m.%Y") {
-        return Some(ReleaseId::Date(date));
-    }
-    let parts = value
-        .split('.')
-        .map(str::parse::<u32>)
-        .collect::<Result<Vec<_>, _>>()
-        .ok()?;
-    (parts.len() == 3).then(|| ReleaseId::Version(parts[0], parts[1], parts[2]))
-}
-
-fn parse_release_file_name(file_name: &str) -> Option<VersionedRelease> {
-    let version_text = file_name
-        .strip_prefix("Catstrolith-")?
-        .strip_suffix(".exe")?;
-    let id = parse_release_id(version_text)?;
-    Some(VersionedRelease {
-        id,
-        file_name: file_name.to_owned(),
-    })
-}
-
-fn releases_in_listing(listing: &str) -> Vec<VersionedRelease> {
-    let mut releases = Vec::new();
-    let mut remaining = listing;
-    while let Some(start) = remaining.find("Catstrolith-") {
-        remaining = &remaining[start..];
-        let Some(end) = remaining.find(".exe") else {
-            break;
-        };
-        let file_name = &remaining[..end + 4];
-        if let Some(release) = parse_release_file_name(file_name) {
-            releases.push(release);
-        }
-        remaining = &remaining[end + 4..];
-    }
-    releases
-}
-
-fn local_release_id() -> Option<ReleaseId> {
-    let exe_path = installed_executable_path();
-    if !exe_path.is_file() {
-        return None;
-    }
-    let current_exe = std::env::current_exe().ok();
-    let is_current = current_exe
-        .as_ref()
-        .and_then(|path| path.canonicalize().ok())
-        == exe_path.canonicalize().ok();
-    if is_current {
-        return parse_release_id(env!("CATSTROLITH_RELEASE_ID"));
-    } else {
-        let version_path = launcher_binaries_dir().join("Catstrolith.version");
-        let version_text = std::fs::read_to_string(version_path).ok()?;
-        parse_release_id(version_text.trim())
-    }
-}
-
-async fn find_latest_release(client: &reqwest::Client) -> Result<Option<VersionedRelease>, String> {
-    if let Ok(response) = client
-        .get(format!("{UPDATE_BASE_URL}latest.txt"))
-        .send()
-        .await
-    {
-        if response.status().is_success() {
-            let text = response.text().await.unwrap_or_default();
-            let name = text.lines().map(str::trim).find(|line| !line.is_empty());
-            if let Some(release) = name.and_then(parse_release_file_name) {
-                return Ok(Some(release));
-            }
-        }
-    }
-
-    let listing_response = client
-        .get(UPDATE_BASE_URL)
-        .send()
-        .await
-        .map_err(|error| error.to_string())?;
-    if listing_response.status().is_success() {
-        let listing = listing_response
-            .text()
-            .await
-            .map_err(|error| error.to_string())?;
-        if let Some(release) = releases_in_listing(&listing)
-            .into_iter()
-            .max_by_key(|release| release.id.clone())
-        {
-            return Ok(Some(release));
-        }
-    }
-
-    let file_name = format!("Catstrolith-{}.exe", env!("CATSTROLITH_RELEASE_ID"));
-    let response = client
-        .get(format!("{UPDATE_BASE_URL}{file_name}"))
-        .send()
-        .await
-        .map_err(|error| error.to_string())?;
-    if response.status().is_success() {
-        Ok(parse_release_file_name(&file_name))
-    } else if response.status().as_u16() == 404 {
-        Ok(None)
-    } else {
-        Err(format!("Update server returned {}", response.status()))
-    }
-}
-
-async fn check_for_launcher_update_with_progress(
-    progress: Option<Arc<Mutex<OperationProgress>>>,
-) -> Result<bool, String> {
-    if let Some(p) = &progress {
-        set_op_progress(p, 5, 100, "Checking For Updates");
-    }
-    let old_exe = launcher_binaries_dir().join("Catstrolith.exe.old");
-    if old_exe.exists() {
-        let _ = std::fs::remove_file(&old_exe);
-    }
-
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .build()
-        .map_err(|error| error.to_string())?;
-    let target = installed_executable_path();
-    let current_exe = std::env::current_exe().ok();
-    let same_executable = current_exe
-        .as_ref()
-        .and_then(|path| path.canonicalize().ok())
-        == target.canonicalize().ok();
-
-    let Some(remote) = find_latest_release(&client).await? else {
-        if target.is_file() && !same_executable {
-            hidden_command(&target)
-                .args(std::env::args_os().skip(1))
-                .spawn()
-                .map_err(|error| format!("Could not start cached launcher: {error}"))?;
-            return Ok(true);
-        }
-        append_console_log(PRE_RELEASE_MESSAGE);
-        return Ok(false);
-    };
-
-    let current_id = local_release_id();
-    let needs_download = !target.is_file()
-        || current_id
-            .as_ref()
-            .is_none_or(|local| match (&remote.id, local) {
-                (ReleaseId::Date(remote), ReleaseId::Date(local)) => remote > local,
-                (
-                    ReleaseId::Version(remote_y, remote_v, remote_p),
-                    ReleaseId::Version(local_y, local_v, local_p),
-                ) => (remote_y, remote_v, remote_p) > (local_y, local_v, local_p),
-                _ => true,
-            });
-    if needs_download {
-        if let Some(p) = &progress {
-            set_op_progress(p, 15, 100, "Downloading Launcher Update");
-        }
-        let _ = std::fs::create_dir_all(launcher_binaries_dir());
-        let _ = std::fs::create_dir_all(launcher_temp_dir());
-        let download_url = format!("{UPDATE_BASE_URL}{}", remote.file_name);
-        let mut response = client
-            .get(download_url)
-            .send()
-            .await
-            .map_err(|error| error.to_string())?;
-        if !response.status().is_success() {
-            return Err(format!("Update download returned {}", response.status()));
-        }
-        let total_bytes = response.content_length();
-        let mut bytes = Vec::with_capacity(total_bytes.unwrap_or(0) as usize);
-        while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
-            bytes.extend_from_slice(&chunk);
-            if let (Some(p), Some(total)) = (&progress, total_bytes.filter(|&t| t > 0)) {
-                let pct = 15 + ((bytes.len() as u64 * 80) / total).min(80) as usize;
-                set_op_progress(p, pct, 100, "Downloading Launcher Update");
-            }
-        }
-        if !bytes.starts_with(b"MZ") {
-            return Err(lang("update.error.not_executable"));
-        }
-        if let Some(p) = &progress {
-            set_op_progress(p, 96, 100, "Downloading Updates");
-        }
-        let staging = launcher_binaries_dir().join("Catstrolith.exe.download");
-        std::fs::write(&staging, bytes).map_err(|error| error.to_string())?;
-        if target.exists() {
-            let backup = launcher_binaries_dir().join("Catstrolith.exe.old");
-            let _ = std::fs::remove_file(&backup);
-            std::fs::rename(&target, &backup).map_err(|error| error.to_string())?;
-        }
-        std::fs::rename(&staging, &target).map_err(|error| error.to_string())?;
-        std::fs::write(
-            launcher_binaries_dir().join("Catstrolith.version"),
-            remote.id.to_string(),
-        )
-        .map_err(|error| error.to_string())?;
-        if let Some(p) = &progress {
-            set_op_progress(p, 100, 100, "Downloading Updates");
-        }
-        append_console_log(&format!(
-            "Downloaded launcher update {} to {}.",
-            remote.file_name,
-            target.display()
-        ));
-    }
-
-    if target.is_file() && (needs_download || !same_executable) {
-        hidden_command(&target)
-            .args(std::env::args_os().skip(1))
-            .spawn()
-            .map_err(|error| format!("Could not start updated launcher: {error}"))?;
-        return Ok(true);
-    }
-    Ok(false)
 }
 
 #[cfg(windows)]
@@ -3163,7 +2960,6 @@ enum Message {
     CancelDeleteInstance,
     ConfirmDeleteInstance,
     DeleteInstanceFinished(window::Id, String, Result<(), String>),
-    LauncherUpdateFinished(window::Id, Result<bool, String>),
     ChooseInstanceIcon(usize),
     InstanceIconChosen(usize, Option<PathBuf>),
     InstanceIconSaved(usize, Result<PathBuf, String>),
@@ -3366,16 +3162,10 @@ impl App {
             ..window::Settings::default()
         });
         app.main_window = Some(main_window);
-        let mut tasks = vec![open_main.map(|_| Message::WindowOpened)];
+        let tasks = vec![open_main.map(|_| Message::WindowOpened)];
         #[cfg(not(debug_assertions))]
         {
-            let (popup_id, progress, open_popup) =
-                app.open_progress_popup("Checking For Updates", 100, "Checking For Updates", false);
-            tasks.push(open_popup);
-            tasks.push(Task::perform(
-                check_for_launcher_update_with_progress(Some(progress)),
-                move |result| Message::LauncherUpdateFinished(popup_id, result),
-            ));
+            spawn_updater();
         }
         (app, Task::batch(tasks))
     }
@@ -5521,16 +5311,6 @@ impl App {
                     move |result| Message::DeleteInstanceFinished(popup_id, instance_name, result),
                 );
                 Task::batch([open_popup, task])
-            }
-            Message::LauncherUpdateFinished(popup_id, result) => {
-                match result {
-                    Ok(true) => return iced::exit(),
-                    Ok(false) => {}
-                    Err(error) => {
-                        append_console_log(&format!("Launcher update check failed: {error}"));
-                    }
-                }
-                self.close_progress_popup(popup_id)
             }
             Message::DeleteInstanceFinished(popup_id, instance_name, result) => {
                 match result {
@@ -9341,29 +9121,6 @@ fn app_icon() -> Option<window::Icon> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parses_versioned_releases_from_latest_txt_and_listings() {
-        let parsed = parse_release_file_name("Catstrolith-26.15.1.exe").unwrap();
-        assert_eq!(parsed.id, ReleaseId::Version(26, 15, 1));
-        assert_eq!(parsed.file_name, "Catstrolith-26.15.1.exe");
-        assert_eq!(
-            parse_release_file_name("Catstrolith-23.12.2026.exe")
-                .unwrap()
-                .id,
-            ReleaseId::Date(chrono::NaiveDate::from_ymd_opt(2026, 12, 23).unwrap())
-        );
-        assert!(parse_release_file_name("Catstrolith-Installer.exe").is_none());
-        assert!(parse_release_file_name("Catstrolith.exe").is_none());
-        assert!(parse_release_file_name("Catstrolith-26.15.exe").is_none());
-        let listing =
-            "<a href=\"Catstrolith-26.15.0.exe\">x</a> <a href=\"Catstrolith-26.15.1.exe\">y</a>";
-        let newest = releases_in_listing(listing)
-            .into_iter()
-            .max_by_key(|release| release.id.clone())
-            .unwrap();
-        assert_eq!(newest.file_name, "Catstrolith-26.15.1.exe");
-    }
 
     #[test]
     fn parses_java_versions() {
